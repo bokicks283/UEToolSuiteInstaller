@@ -5,7 +5,10 @@ else {
   $null
 }
 
+. (Join-Path $PSScriptRoot 'ProjectDiscovery.ps1')
+
 function Get-RepoRootFromGit {
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return $null }
   $root = (git rev-parse --show-toplevel 2>$null | Select-Object -First 1)
   if ([string]::IsNullOrWhiteSpace($root)) {
     return $null
@@ -17,19 +20,7 @@ function Get-RepoRootFromGit {
 function Resolve-RepoRootOrThrow {
   param([string]$RepoRoot)
 
-  if (-not [string]::IsNullOrWhiteSpace($RepoRoot)) {
-    if (-not (Test-Path -LiteralPath $RepoRoot)) {
-      throw "Repo root does not exist: $RepoRoot"
-    }
-    return (Resolve-Path -LiteralPath $RepoRoot).Path
-  }
-
-  $gitRoot = Get-RepoRootFromGit
-  if (-not [string]::IsNullOrWhiteSpace($gitRoot)) {
-    return $gitRoot
-  }
-
-  throw "Could not resolve repo root. Run from inside a git repository or pass -RepoRoot."
+  return (Resolve-UEToolSuiteProjectRoot -ExplicitRepoRoot $RepoRoot)
 }
 
 function Resolve-RepoPath {

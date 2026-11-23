@@ -1,0 +1,35 @@
+# >>> ue tool suite perforce ignore >>>
+# Authored Docs, website sources and portable Team settings remain addable.
+.git/
+.p4config
+p4config.txt
+.ue-tools/local/
+.ue-tools/state/
+.ue-tools-installer-backups/
+.ue-tools-installer-updates/
+.ai-local/
+.vscode-local/
+website/node_modules/
+website/.docusaurus/
+website/build/
+website/build-debug/
+website/.cache/
+website/static/ue-tools/editor-runtime.json
+**/Binaries/
+**/Intermediate/
+**/Saved/
+**/DerivedDataCache/
+**/node_modules/
+**/*Results/
+.vs/
+*.VC.db
+*.VC.opendb
+*.suo
+*.user
+*.sln
+*.slnx
+*.code-workspace
+.ignore
+.vscode/compileCommands*.json
+.vscode/*.rsp
+# <<< ue tool suite perforce ignore <<<

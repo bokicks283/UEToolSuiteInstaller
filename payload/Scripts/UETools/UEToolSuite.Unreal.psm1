@@ -283,6 +283,12 @@ function Test-UEToolSuiteUnrealGitTrackedPath {
     return $false
   }
 
+  $root=Resolve-RepoRootOrThrow
+  if((Get-UEToolSuiteSourceControlContext $root).Provider -eq 'Perforce'){
+    $actualRoot=Get-UEToolSuiteOriginalPath $root
+    return [bool](Get-UEToolSuiteP4PathState $actualRoot $RelativePath).Tracked
+  }
+  if(-not(Get-Command git -ErrorAction SilentlyContinue)){return $false}
   & git ls-files --error-unmatch -- $RelativePath 2>$null | Out-Null
   return ($LASTEXITCODE -eq 0)
 }
@@ -500,6 +506,11 @@ function Set-UEToolSuiteBuildSelection {
   $project = Get-ProjectContext -RepoRoot $RepoRoot -UProjectPath $UProjectPath -WorkspacePath $WorkspacePath
   $resolved = Resolve-UEToolSuiteBuildSelection -RepoRoot $project.RepoRoot -UProjectPath $project.UProjectPath -WorkspacePath $project.WorkspacePath -Target $Target -Config $Config -UseSaved
   $path = Get-UEToolSuiteBuildSelectionPath $project.RepoRoot
+  if((Get-UEToolSuiteSourceControlContext $project.RepoRoot).Provider -eq 'Perforce'){
+    $value = [ordered]@{ schemaVersion = 1; target = $resolved.Target; config = $resolved.Config }
+    Invoke-UEToolSuiteFileTransaction $project.RepoRoot @([pscustomobject]@{Path=[IO.Path]::GetRelativePath($project.RepoRoot,$path);Bytes=[Text.Encoding]::UTF8.GetBytes(($value|ConvertTo-Json)+"`n");ExpectedHash=(Get-UEToolSuiteFileHash $path)})
+    return $resolved
+  }
   $parent = Split-Path -Parent $path
   if (-not (Test-Path -LiteralPath $parent -PathType Container)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
   $value = [ordered]@{ schemaVersion = 1; target = $resolved.Target; config = $resolved.Config }
@@ -588,7 +599,12 @@ if (-not (Test-Path -LiteralPath $coreModuleEntryPath -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $coreModuleEntryPath -PathType Leaf)) {
   throw "Core module entry not found: $coreModuleEntryPath"
 }
-Import-Module -Name $coreModuleEntryPath -Force -DisableNameChecking
+if(Test-UEToolSuiteSourceControlStaging){
+  # Preserve the active provider transaction and its original-path mapping.
+  Import-Module -Name (Join-Path $PSScriptRoot 'UEToolSuite.Core.psm1') -DisableNameChecking
+}else{
+  Import-Module -Name $coreModuleEntryPath -Force -DisableNameChecking
+}
 Set-UEToolSuiteRuntimeContext -ScriptsRoot $script:UnrealScriptsRoot -StateKey "unreal-sync" -LogPrefix "[UE Sync]" -WriteFileEnsureParentDirectory
 
 function Test-IsInteractiveConsole {
@@ -670,21 +686,7 @@ function Get-UProjectRootFromLocation {
 function Resolve-UnrealSyncRoot {
   param([string]$ExplicitRepoRoot)
 
-  if (-not [string]::IsNullOrWhiteSpace($ExplicitRepoRoot)) {
-    return (Resolve-RepoRootOrThrow -RepoRoot $ExplicitRepoRoot)
-  }
-
-  $gitRoot = Get-RepoRootFromGit
-  if (-not [string]::IsNullOrWhiteSpace($gitRoot)) {
-    return $gitRoot
-  }
-
-  $uprojectRoot = Get-UProjectRootFromLocation
-  if (-not [string]::IsNullOrWhiteSpace($uprojectRoot)) {
-    return $uprojectRoot
-  }
-
-  throw "Could not resolve project root. Run from inside a git repository or UE project directory, or pass -RepoRoot."
+  return (Resolve-RepoRootOrThrow -RepoRoot $ExplicitRepoRoot)
 }
 
 
@@ -1812,6 +1814,19 @@ if ($DryRun) {
 return
 }
 
+$isPerforce=(Get-UEToolSuiteSourceControlContext $script:ResolvedRepoRoot).Provider -eq 'Perforce'
+if($isPerforce -and -not(Test-UEToolSuiteSourceControlStaging)){
+  $generatedFolders=@()
+  if($shouldRunBuild -or $shouldRunRegen -or $CleanGenerated){$generatedFolders+=@('Binaries','Intermediate','Plugins/.../Binaries','Plugins/.../Intermediate')}
+  if($CleanSaved){$generatedFolders+='Saved'}
+  if($CleanCache){$generatedFolders+='DerivedDataCache'}
+  foreach($folder in $generatedFolders){
+    $scope=(ConvertTo-UEToolSuiteP4FileSpec $script:ResolvedRepoRoot).TrimEnd('\','/')+'/'+$folder+'/...'
+    $tracked=@(Invoke-UEToolSuiteP4 $script:ResolvedRepoRoot @('fstat','-T','depotFile,headAction,action',$scope) -AllowEmpty | Where-Object {($_.depotFile -and $_.headAction -notin @('delete','move/delete')) -or $_.action})
+    if($tracked.Count){throw "Refusing to clean/build depot-tracked generated output under $folder. Review its Perforce tracking before continuing; no generated folders were deleted."}
+  }
+}
+
 $shouldCleanGeneratedFolders = $shouldRunRegen -or $CleanGenerated -or $CleanSaved -or $CleanCache
 if ($shouldCleanGeneratedFolders) {
   Text "Cleaning generated folders..."
@@ -1840,10 +1855,37 @@ if ($shouldRunBuild) {
 
 $artifactSnapshot = $null
 if ($shouldRunRegen) {
+  if($isPerforce -and -not(Test-UEToolSuiteSourceControlStaging)){
+    $originalRoot=$script:ResolvedRepoRoot
+    $relativeProject=[IO.Path]::GetRelativePath($originalRoot,$uprojectPath)
+    $relativeWorkspace=if($WorkspacePath){[IO.Path]::GetRelativePath($originalRoot,(Resolve-PathRelativeTo $originalRoot $WorkspacePath))}else{$null}
+    if($relativeWorkspace){[void](Resolve-UEToolSuiteContainedPath $originalRoot $relativeWorkspace)}
+    $scopes=@(Get-UEToolSuiteUnrealStageScopes $originalRoot $projectName)
+    if($relativeWorkspace){$scopes+=@($relativeWorkspace)}
+    Invoke-UEToolSuiteStagedMutation -RepoRoot $originalRoot -RelativePaths $scopes -Action {
+      param($stageRoot)
+      $savedLocation=Get-Location
+      try{
+        $stagedArgs=@{RepoRoot=$stageRoot;UProjectPath=(Join-Path $stageRoot $relativeProject);Force=$true;NoBuild=$true;NonInteractive=$true;SkipSettingsSync=$SkipSettingsSync}
+        if($relativeWorkspace){$stagedArgs.WorkspacePath=Join-Path $stageRoot $relativeWorkspace}
+        Invoke-UEToolSuiteUnrealRuntime @stagedArgs
+      }finally{$script:ResolvedRepoRoot=$originalRoot;Set-Location -LiteralPath $savedLocation}
+    }
+  }else{
   $artifactSnapshot = New-ProjectFileArtifactSnapshot -ProjectContext $projectContext -WorkspacePathOverride $WorkspacePath
   Invoke-Regenerate-ProjectFiles $uprojectPath $engineRoot $WorkspacePath
+  if($env:UE_TOOLS_WORKSPACE_DEBUG -eq '1'){Info "Generation staging: $(Test-UEToolSuiteSourceControlStaging); root=$($projectContext.RepoRoot); original=$(Get-UEToolSuiteOriginalPath $projectContext.RepoRoot)"}
+  if(Test-UEToolSuiteSourceControlStaging){
+    $actualRoot=Get-UEToolSuiteOriginalPath $projectContext.RepoRoot
+    foreach($workspaceFile in @(Get-ChildItem -LiteralPath $projectContext.RepoRoot -Filter '*.code-workspace' -File)){
+      $content=[IO.File]::ReadAllText($workspaceFile.FullName)
+      $translated=Convert-UEToolSuiteStagedText $content $projectContext.RepoRoot $actualRoot
+      if($translated -cne $content){[IO.File]::WriteAllText($workspaceFile.FullName,$translated,[Text.UTF8Encoding]::new($false))}
+    }
+  }
   if ($artifactSnapshot) {
     Restore-ProjectFileArtifactSnapshot -Snapshot $artifactSnapshot -ProjectContext $projectContext -SkipSettingsSync:$SkipSettingsSync
+  }
   }
 }
 else {

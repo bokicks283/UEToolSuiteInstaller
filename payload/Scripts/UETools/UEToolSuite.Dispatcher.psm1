@@ -59,6 +59,7 @@ function Get-UEToolSuiteDispatcherRootHelpText {
     "  art <args...>           Run ArtSource tools."
     "  init <args...>          Run repo initialization."
     "  git <args...>           Run binary conflict helper tooling."
+    "  p4 <command>            Inspect Perforce readiness and choose a pending changelist."
     ""
     "Installed domain status:"
   ) + $domainStateLines + @(
@@ -88,6 +89,7 @@ function Get-UEToolSuiteDispatcherDomainHelpText {
   )
 
   switch ($DomainName.ToLowerInvariant()) {
+    "p4" { return @(Get-UEToolSuiteP4Help) }
     "build" {
       return @(
         "Usage: ue-tools build [UnrealSync options] | choices | show | use -Target <name> -Config <value>"
@@ -157,7 +159,8 @@ function Get-UEToolSuiteDispatcherDomainHelpText {
         "  -RepoRoot <path>             Target repo root."
         "  -UProjectPath <path>         Explicit .uproject path when multiple exist."
         "  -WorkspacePath <path>        Explicit .code-workspace path."
-        "  -SkipLfsPull                 Skip git lfs pull."
+        "  -SourceControlProvider <Auto|Git|Perforce> Select the project source-control provider."
+        "  -SkipLfsPull                 Skip git lfs pull (Git projects only)."
         "  -SkipUnrealSync              Skip first-run ue-tools build."
         "  -SkipShellAliases            Skip profile alias registration."
         "  -SkipOptionalToolSetup       Skip optional docs setup."
@@ -436,6 +439,10 @@ function Invoke-UEToolSuiteDispatcher {
       }
 
       Invoke-UEToolSuiteInitCommand -RepoRoot $RepoRoot -CommandArguments $remaining
+      return
+    }
+    "p4" {
+      Invoke-UEToolSuiteP4Command -RepoRoot $RepoRoot -CommandArguments $remaining
       return
     }
     "git" {

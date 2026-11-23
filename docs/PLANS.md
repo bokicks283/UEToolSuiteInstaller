@@ -1,5 +1,22 @@
 # Execution plans
 
+## Git and Perforce project support (2026-11-16)
+
+Status: provider implementation and automated validation complete; awaiting user acceptance. Live Unreal, GUI/browser acceptance and team deployment remain manual gates. See the linked plan's implementation record for commands, results and limits.
+
+The [Perforce support plan](Perforce-Support-Plan.md) records the initial source inventory, feature disposition, shared/provider boundaries, tracked-file transaction requirements, phased delivery, validation gates, and proposed policies for review.
+
+- [x] Inspect repository instructions, architecture/command docs, and initial Git integration points.
+- [x] Draft feature mapping and phased execution plan.
+- [x] Review scope: exclude Perforce ports of Git hooks and their sync/build automation.
+- [x] Settle configuration, changelist, and distribution policies.
+- [x] Complete phase 0 inventory and focused regression design before production edits.
+- [x] Reproduce nested non-Git discovery failure before production changes.
+- [x] Share local discovery across CLI, aliases, global launcher, AI, docs, and Unreal context; add installed-runtime and Git-worktree regression cases.
+- [x] Implement phases 1–4: providers, transactional writes, install/init, docs/settings/regeneration, operator commands and packaging.
+- [x] Finish automated regression gates and record results.
+- [ ] User acceptance in a real Unreal project, docs browser and second developer environment.
+
 ## Multiplayer launcher 1.3.0 release (2026-10-17)
 
 Goal: publish the validated LAN and window-role launcher updates with a matching installer version.

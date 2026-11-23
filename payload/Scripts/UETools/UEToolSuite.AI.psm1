@@ -1,3 +1,5 @@
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'Unreal/ProjectDiscovery.ps1')
+
 function Resolve-UEToolSuiteAIRepoRoot {
   [CmdletBinding()]
   param(
@@ -5,21 +7,7 @@ function Resolve-UEToolSuiteAIRepoRoot {
     [string]$InvocationName = "ue-tools ai prompt"
   )
 
-  if (-not [string]::IsNullOrWhiteSpace($ExplicitRepoRoot)) {
-    $candidate = [System.IO.Path]::GetFullPath($ExplicitRepoRoot)
-    if (-not (Test-Path -LiteralPath $candidate)) {
-      throw "RepoRoot does not exist: $candidate"
-    }
-
-    return (Resolve-Path -LiteralPath $candidate).Path
-  }
-
-  $repoRoot = ((git rev-parse --show-toplevel 2>$null) | Select-Object -First 1)
-  if ([string]::IsNullOrWhiteSpace($repoRoot)) {
-    throw "$InvocationName must be run from inside a git repository or passed -RepoRoot."
-  }
-
-  return $repoRoot.Trim()
+  return (Resolve-UEToolSuiteProjectRoot -ExplicitRepoRoot $ExplicitRepoRoot -InvocationName $InvocationName)
 }
 
 function Test-UEToolSuiteAIExcludedMarkdownPath {
@@ -33,12 +21,16 @@ function Test-UEToolSuiteAIExcludedMarkdownPath {
   $excludedPrefixes = @(
     ".git/",
     ".ue-tools-installer-backups/",
+    ".ue-tools-installer-updates/",
+    ".ue-tools/local/",
+    ".ue-tools/state/",
     "Binaries/",
     "DerivedDataCache/",
     "Intermediate/",
     "Saved/",
     "website/.docusaurus/",
     "website/build/",
+    "website/build-debug/",
     "website/node_modules/"
   )
 

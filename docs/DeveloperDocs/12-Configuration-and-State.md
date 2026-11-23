@@ -1,5 +1,13 @@
 # Configuration and State
 
+## Source control
+
+`.ue-tools/source-control.json` is portable and contains only `schemaVersion: 1` and `provider: Git|Perforce|None`. Connection identity, credentials and tickets remain in the user's existing Perforce configuration. Explicit installer/init provider selection overrides discovery; ambiguous Git/P4 evidence otherwise fails clearly.
+
+`.ue-tools/local/source-control.json` optionally selects a numbered pending Perforce changelist. Transaction recovery journals and original-byte backups live under `.ue-tools/local/transactions/` and are excluded from source control. New operations use dedicated numbered changelists when no local selection is configured. Existing opened files retain their changelists.
+
+`UEToolSuite.SourceControl.psm1` owns local provider detection, bounded structured P4 calls, mapping/lock/action checks, staged planning and rollback. Staged workspace provenance retains the original workspace identity, and staged paths are translated before application. Private User-profile writes use a restricted virtual path inside the same transaction rather than writing outside the stage during planning.
+
 ## Important configuration and state files
 
 | File | Producer | Consumer | Generated | Stale risk |

@@ -8,6 +8,8 @@ slug: /cli/init
 
 The `init` command bootstraps an installed UEToolSuite repository. It prepares Git/LFS behavior, hooks, aliases, optional docs tooling, ArtSource, and the first Unreal synchronization according to the selected options.
 
+For Perforce projects it validates the existing client and runs shared setup, skipping all Git/LFS/hook configuration. See [Perforce projects](./Perforce.md) for configuration, pending changelists and write behavior.
+
 ## Usage
 
 ```powershell
@@ -20,6 +22,7 @@ ue-tools init [options]
 | Option | Meaning |
 |---|---|
 | `-RepoRoot <path>` | Select the target repository. |
+| `-SourceControlProvider` | Select `Auto`, `Git`, or `Perforce` explicitly when detection is ambiguous. |
 | `-UProjectPath <path>` | Select a `.uproject` explicitly. |
 | `-WorkspacePath <path>` | Select a `.code-workspace` explicitly. |
 | `-Config <value>` | Choose `Development` or `Debug` for the initial Editor build. |

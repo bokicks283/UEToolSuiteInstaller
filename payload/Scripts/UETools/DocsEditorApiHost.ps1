@@ -63,6 +63,8 @@ function Write-DocsEditorUtf8NoBomFile {
     [Parameter(Mandatory)][AllowEmptyString()][string]$Content
   )
 
+  Assert-UEToolSuiteStagedWritePath $Path
+  if($env:UE_TOOLS_DOCS_EDITOR_DEBUG -eq '1'){Write-Host "[Docs write] $Path (staged=$(Test-UEToolSuiteSourceControlStaging))"}
   $parent = Split-Path -Path $Path -Parent
   if (-not [string]::IsNullOrWhiteSpace($parent)) {
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
@@ -1515,6 +1517,7 @@ function Get-DocsEditorDevServerOrigins {
 
 function Invoke-DocsEditorDevServerInvalidate {
   param([AllowEmptyString()][string]$PreferredSiteOrigin)
+  if (Test-UEToolSuiteSourceControlStaging) { return $false }
 
   $origins = @(Get-DocsEditorDevServerOrigins -PreferredSiteOrigin $PreferredSiteOrigin)
   if ($origins.Count -eq 0) {
@@ -4303,18 +4306,68 @@ function Invoke-EditorApiRequest {
   }
 
   $body = Read-JsonBody -Request $request
+  $preferredOrigin = Get-DocsEditorSiteOriginFromRequest -Request $request
+  if ((Get-UEToolSuiteSourceControlContext $script:RepoRoot).Provider -eq 'Perforce') {
+    $originalRoot = $script:RepoRoot
+    $originalDocsRoot = $script:DocsRoot
+    $result = @(Invoke-UEToolSuiteStagedMutation -RepoRoot $originalRoot -RelativePaths @('Docs','website') -Action {
+      param($stagedRoot)
+      Invoke-DocsEditorMutation -path $path -body $body -PreferredSiteOrigin $preferredOrigin -WorkingRoot $stagedRoot
+    } -GetMoves {
+      param($stagedRoot,$results,$changes)
+      $moves = @{}
+      $sourceToken = if ($path -in @('/api/move','/api/rename')) { [string]$body.sourcePath } elseif ($path -eq '/api/domains/update') { [string]$body.domainPath } else { '' }
+      if ($sourceToken -and $results.Count) {
+        $sourcePath = Resolve-DocsPathFromToken -PathToken $sourceToken
+        $destinationToken = if($path -eq '/api/domains/update'){[string]$results[0].domain.path}else{[string]$results[0].path}
+        if(-not(Test-Path -LiteralPath $sourcePath)){return $moves}
+        if ($destinationToken) {
+          $sourceRelative = [IO.Path]::GetRelativePath($originalRoot,$sourcePath).Replace('\','/')
+          $destinationRelative = 'Docs/' + $destinationToken.TrimStart('/')
+          if (Test-Path -LiteralPath $sourcePath -PathType Leaf) {
+            if (-not [IO.Path]::GetExtension($destinationRelative)) { $destinationRelative += [IO.Path]::GetExtension($sourceRelative) }
+            if ($sourceRelative -cne $destinationRelative) { $moves[$sourceRelative]=$destinationRelative }
+          } else {
+            foreach ($change in $changes) {
+              if ($null -eq $change.Bytes -and ([string]$change.Path).StartsWith($sourceRelative+'/',[StringComparison]::OrdinalIgnoreCase)) {
+                $candidate = $destinationRelative + ([string]$change.Path).Substring($sourceRelative.Length)
+                if (@($changes | Where-Object { $_.Path -ceq $candidate -and $null -ne $_.Bytes }).Count) { $moves[$change.Path]=$candidate }
+              }
+            }
+          }
+        }
+      }
+      return $moves
+    })[0]
+    if ($path -match '^/api/(move|rename|delete|create/|domains/)') {
+      $invalidated = Invoke-DocsEditorDevServerInvalidate -PreferredSiteOrigin $preferredOrigin
+      if ($result -is [Collections.IDictionary] -and $result.Contains('devServerInvalidated')) { $result.devServerInvalidated = $invalidated }
+    }
+  } else { $result = Invoke-DocsEditorMutation -path $path -body $body -PreferredSiteOrigin $preferredOrigin }
+  Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+}
+
+function Invoke-DocsEditorMutation {
+  param([string]$path, $body, [string]$PreferredSiteOrigin, [string]$WorkingRoot)
+  if($WorkingRoot){
+    if($env:UE_TOOLS_DOCS_EDITOR_DEBUG -eq '1'){Write-Host "[Docs plan] $path at $WorkingRoot"}
+    $savedRoot=$script:RepoRoot; $savedDocs=$script:DocsRoot
+    $script:RepoRoot=$WorkingRoot; $script:DocsRoot=Join-Path $WorkingRoot 'Docs'
+    try{return (Invoke-DocsEditorMutation -path $path -body $body -PreferredSiteOrigin $PreferredSiteOrigin)}
+    finally{$script:RepoRoot=$savedRoot;$script:DocsRoot=$savedDocs}
+  }
   switch ($path) {
     "/api/content" {
       $saveResult = Save-DocsContent `
         -PathToken ([string]$body.path) `
         -Content ([string]$body.content) `
         -ExpectedHash ([string]$body.expectedHash)
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $saveResult })
+      return $saveResult
       return
     }
     "/api/create/page" {
       $result = Create-DocsPage -DomainPath ([string]$body.domainPath) -SectionPath ([string]$body.sectionPath) -PageName ([string]$body.pageName) -Title ([string]$body.title)
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/create/section" {
@@ -4328,12 +4381,12 @@ function Invoke-EditorApiRequest {
         -GeneratedIndexSlug ([string]$body.generatedIndexSlug) `
         -GeneratedIndexDescription ([string]$body.generatedIndexDescription) `
         -DisplayedSidebar ([string]$body.displayedSidebar)
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/create/domain" {
       $result = Create-DocsDomain -DomainName ([string]$body.domainName) -Title ([string]$body.title) -Description ([string]$body.description) -CreateLandingPage ([bool]$body.createLandingPage)
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/move" {
@@ -4341,66 +4394,66 @@ function Invoke-EditorApiRequest {
       if ($null -ne $body.insertIndex) {
         $indexValue = [int]$body.insertIndex
       }
-      $siteOrigin = Get-DocsEditorSiteOriginFromRequest -Request $request
+      $siteOrigin = $PreferredSiteOrigin
       $result = Move-DocsNode -SourcePath ([string]$body.sourcePath) -OwnerDomainPath ([string]$body.destinationDomainPath) -DestinationParentPath ([string]$body.destinationParentPath) -InsertIndex $indexValue -NewName ([string]$body.newName) -PreferredSiteOrigin $siteOrigin
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/rename" {
-      $siteOrigin = Get-DocsEditorSiteOriginFromRequest -Request $request
+      $siteOrigin = $PreferredSiteOrigin
       $result = Rename-DocsNode -SourcePath ([string]$body.sourcePath) -NewName ([string]$body.newName) -PreferredSiteOrigin $siteOrigin
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/node/metadata" {
       $result = Update-DocsNodeMetadata -PathToken ([string]$body.path) -Title ([string]$body.title) -Label ([string]$body.label)
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/reorder" {
       $result = Reorder-DocsNode -TargetPath ([string]$body.targetPath) -Position ([double]$body.position)
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/delete" {
-      $siteOrigin = Get-DocsEditorSiteOriginFromRequest -Request $request
+      $siteOrigin = $PreferredSiteOrigin
       $result = Remove-DocsNode -PathToken ([string]$body.path) -PreferredSiteOrigin $siteOrigin
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/visibility" {
       $result = Set-DocsPageVisibility -PathToken ([string]$body.path) -Hidden ([bool]$body.hidden)
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/domains/reorder" {
       $result = Move-DocsDomain -DomainPath ([string]$body.domainPath) -Direction ([string]$body.direction).Trim().ToLowerInvariant()
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/domains/update" {
       $result = Update-DocsDomain -DomainPath ([string]$body.domainPath) -Label ([string]$body.label) -NewPath ([string]$body.newPath) -ShowLandingInSidebar $body.showLandingInSidebar
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/domains/delete" {
       $result = Remove-DocsDomain -DomainPath ([string]$body.domainPath)
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/site/theme" {
       $result = Apply-SiteThemeFromApiBody -Body $body
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/site/branding" {
       $result = Apply-SiteBrandingFromApiBody -Body $body
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     "/api/site/overrides" {
       $result = Apply-SiteOverridesFromApiBody -Body $body
-      Write-JsonResponse -Context $Context -Payload ([ordered]@{ ok = $true; result = $result })
+      return $result
       return
     }
     default {
@@ -4408,6 +4461,7 @@ function Invoke-EditorApiRequest {
     }
   }
 }
+
 
 $listener = [System.Net.HttpListener]::new()
 $prefix = "http://127.0.0.1:$Port/"

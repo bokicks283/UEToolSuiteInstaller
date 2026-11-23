@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "payloadVersion": "1.4.0",
+  "payloadVersion": "1.5.0",
   "bootstrap": {
     "repositoryUrl": "https://github.com/bokicks283/UEToolSuiteInstaller.git"
   },
@@ -10,6 +10,16 @@
     ".gitattributes",
     ".gitignore"
   ],
+  "sourceControlProviders": {
+    "Git": {
+      "managedTextItems": [".gitattributes", ".gitignore"],
+      "projectItems": [".githooks", "Scripts/git-hooks"]
+    },
+    "Perforce": {
+      "managedTextItems": [".p4ignore"],
+      "projectItems": []
+    }
+  },
   "managedItems": {
     "projectBase": [
       ".githooks",
@@ -24,6 +34,7 @@
       "Scripts/UETools/UEToolSuite.Aliases.psm1",
       "Scripts/UETools/UEToolSuite.Art.psm1",
       "Scripts/UETools/UEToolSuite.Core.psm1",
+      "Scripts/UETools/UEToolSuite.SourceControl.psm1",
       "Scripts/UETools/UEToolSuite.Dispatcher.psm1",
       "Scripts/UETools/UEToolSuite.Docs.psm1",
       "Scripts/UETools/UEToolSuite.Git.psm1",
@@ -33,6 +44,7 @@
       "Scripts/UETools/UEToolSuite.Unreal.psm1",
       "Scripts/UETools/UEToolSuite.Multiplayer.psm1",
       "Scripts/Unreal/ProjectContext.ps1",
+      "Scripts/Unreal/ProjectDiscovery.ps1",
       "Scripts/Docs/VSCodeBridge/extension.js",
       "Scripts/Docs/VSCodeBridge/package.json"
     ],

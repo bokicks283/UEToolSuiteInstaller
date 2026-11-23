@@ -72,6 +72,7 @@ internal sealed class InstallerForm : Form
     private readonly CheckBox noBuildCheckBox = new();
     private readonly CheckBox noRegenCheckBox = new();
     private readonly ComboBox websiteThemeComboBox = new();
+    private readonly ComboBox sourceControlComboBox = new();
     private readonly ComboBox websiteInstallModeComboBox = new();
     private readonly Label websiteInstallModeDescriptionLabel = new();
     private readonly TextBox websiteGlobalIconPathTextBox = new();
@@ -260,6 +261,13 @@ internal sealed class InstallerForm : Form
         };
 
         ConfigureOptionCheckBox(runInitCheckBox, "Run repo initialization after install", true);
+        sourceControlComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
+        sourceControlComboBox.Items.AddRange(new object[] { "Auto", "Git", "Perforce" });
+        sourceControlComboBox.SelectedIndex = 0;
+        sourceControlComboBox.Width = 240;
+        sourceControlComboBox.SelectedIndexChanged += (_, _) => ApplyOptionDependencies();
+        coreOptionsFlow.Controls.Add(new Label { Text = "Project source control", AutoSize = true });
+        coreOptionsFlow.Controls.Add(sourceControlComboBox);
         ConfigureOptionCheckBox(initNonInteractiveCheckBox, "Init non-interactive mode", true);
         ConfigureOptionCheckBox(skipLfsPullCheckBox, "Skip Git LFS pull during init", true);
         ConfigureOptionCheckBox(skipUnrealSyncCheckBox, "Skip first Unreal sync during init", true);
@@ -1031,6 +1039,7 @@ internal sealed class InstallerForm : Form
         }
 
         var websiteEnabled = !skipWebsiteCheckBox.Checked;
+        sourceControlComboBox.Enabled = true;
         websiteInstallModeComboBox.Enabled = websiteEnabled;
         websiteThemeComboBox.Enabled = websiteEnabled;
         websiteGlobalIconPathTextBox.Enabled = websiteEnabled;
@@ -1054,7 +1063,7 @@ internal sealed class InstallerForm : Form
 
         var initEnabled = runInitCheckBox.Checked;
         initNonInteractiveCheckBox.Enabled = initEnabled;
-        skipLfsPullCheckBox.Enabled = initEnabled;
+        skipLfsPullCheckBox.Enabled = initEnabled && !string.Equals(sourceControlComboBox.SelectedItem as string, "Perforce", StringComparison.Ordinal);
         skipUnrealSyncCheckBox.Enabled = initEnabled;
         skipShellAliasesCheckBox.Enabled = initEnabled;
         skipOptionalToolSetupCheckBox.Enabled = initEnabled;
@@ -1329,6 +1338,7 @@ internal sealed class InstallerForm : Form
         }
 
         return new InstallOptions(
+            SourceControlProvider: sourceControlComboBox.SelectedItem as string ?? "Auto",
             RunInit: runInit,
             InitNonInteractive: runInit && initNonInteractiveCheckBox.Checked,
             SkipLfsPull: runInit && skipLfsPullCheckBox.Checked,
@@ -1372,6 +1382,8 @@ internal sealed class InstallerForm : Form
             targetRoot,
             "-TargetUProjectPath",
             projectPath,
+            "-SourceControlProvider",
+            options.SourceControlProvider,
         };
 
         if (options.SkipDocs) { args.Add("-SkipDocs"); }
@@ -2098,6 +2110,7 @@ internal sealed record WebsiteInstallModeOption(string Id, string Label, string 
 }
 
 internal sealed record InstallOptions(
+    string SourceControlProvider,
     bool RunInit,
     bool InitNonInteractive,
     bool SkipLfsPull,
