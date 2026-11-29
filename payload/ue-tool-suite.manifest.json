@@ -17,7 +17,8 @@
     },
     "Perforce": {
       "managedTextItems": [".p4ignore"],
-      "projectItems": []
+      "projectItems": [],
+      "excludedWebsiteItems": ["website/.gitignore"]
     }
   },
   "managedItems": {

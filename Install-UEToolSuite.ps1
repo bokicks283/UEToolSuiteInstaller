@@ -1800,10 +1800,12 @@ function Invoke-ManagedWebsiteUpdate {
     [Parameter(Mandatory)]$PayloadManifest,
     [Parameter(Mandatory)][string]$InstallStamp,
     [Parameter(Mandatory)][string]$RequestedMode,
-    [Parameter(Mandatory)][hashtable]$OverrideMap
+    [Parameter(Mandatory)][hashtable]$OverrideMap,
+    [ValidateSet('Git','Perforce')][string]$SourceControlProvider = 'Git'
   )
 
   $index = Read-WebsiteManagedFileIndex -PayloadRoot $PayloadRoot -PayloadManifest $PayloadManifest
+  $excludedPaths = @($PayloadManifest.SourceControlProviders.$SourceControlProvider.excludedWebsiteItems)
   $websiteRoot = Join-Path $TargetRoot "website"
   $report = @{
     InstallMode = $RequestedMode
@@ -1845,6 +1847,7 @@ function Invoke-ManagedWebsiteUpdate {
 
   foreach ($file in @($index.Files)) {
     $relativePath = [string]$file.relativePath
+    if ($relativePath -in $excludedPaths) { continue }
     $category = [string]$file.category
     $sourcePath = Join-Path $PayloadRoot ($relativePath -replace "/", "\")
     $targetPath = Join-Path $TargetRoot ($relativePath -replace "/", "\")
@@ -1935,6 +1938,9 @@ function Invoke-ManagedWebsiteUpdate {
   }
 
   foreach ($relativePath in @($ledger.EntriesByPath.Keys | Sort-Object)) {
+    # Provider exclusions are not obsolete files: leave existing project copies
+    # untouched and stop claiming ownership of them in this provider's ledger.
+    if ($relativePath -in $excludedPaths) { continue }
     if ($nextEntries.ContainsKey($relativePath)) {
       continue
     }
@@ -2494,6 +2500,26 @@ function Update-ManagedTextFile {
   }
 
   $targetText = Get-Content -LiteralPath $destination -Raw
+  if ($RelativePath -eq '.p4ignore') {
+    # P4 rule order and project-owned duplicates can affect later negations.
+    # Replace only our marked block; do not run Git's legacy/dedup cleanup.
+    $newline = if ($targetText.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $block = $payloadDefinition.BlockText.Replace("`n", $newline)
+    $pattern = '(?ms)^' + [regex]::Escape($markers.Start) + '\r?\n.*?^' + [regex]::Escape($markers.End) + '(?:\r?\n|$)'
+    $existingBlock = [regex]::Match($targetText, $pattern)
+    if ($existingBlock.Success) {
+      $updated = $targetText.Substring(0, $existingBlock.Index) + $block + $targetText.Substring($existingBlock.Index + $existingBlock.Length)
+    } else {
+      $separator = if ($targetText.EndsWith("`n")) { $newline } else { $newline + $newline }
+      $updated = $targetText + $separator + $block
+    }
+    if ($updated -ceq $targetText) { return $false }
+    Copy-ToBackup -TargetRoot $TargetRoot -RelativePath $RelativePath -ExistingPath $destination -BackupRoot $BackupRoot
+    if ($PSCmdlet.ShouldProcess($destination, 'Update Perforce managed ignore block')) {
+      Write-Utf8NoBomFile -Path $destination -Content $updated
+    }
+    return $true
+  }
   $normalizedTargetText = ConvertTo-NormalizedLfText -Text $targetText
   $blockPattern = "(?ms)^" + [regex]::Escape($markers.Start) + "\n.*?^" + [regex]::Escape($markers.End) + "\n?"
   $match = [regex]::Match($normalizedTargetText, $blockPattern)
@@ -3061,6 +3087,9 @@ if ($selectedProvider -eq 'Perforce' -and -not $SourceControlStage) {
   foreach($key in $PSBoundParameters.Keys){if($key -notin @('RunInit','WhatIf','Confirm','SourceControlStage')){$innerArguments[$key]=$PSBoundParameters[$key]}}
   $innerArguments.SourceControlProvider='Perforce'
   $innerArguments.SourceControlStage=$true
+  # The disposable planner must run normally even when the outer installer is
+  # a preview. Only the resulting real-project transaction receives WhatIf.
+  $innerArguments.WhatIf=$false
   $innerArguments.PayloadRoot=$resolvedPayloadRoot
   $scope=@('Scripts','Docs','website','.ue-tools','.ue-tools-installer-backups','.ue-tools-installer-updates','.p4ignore')
   $scope+=@(Get-ChildItem -LiteralPath $resolvedTargetRoot -File | Where-Object {$_.Extension -in @('.uproject','.code-workspace') -or $_.Name -eq '.ignore'} | ForEach-Object {$_.Name})
@@ -3236,6 +3265,7 @@ if (-not $SkipWebsite -and $resolvedWebsiteInstallMode -ne "preserve_existing") 
     -PayloadManifest $payloadManifest `
     -InstallStamp $installStamp `
     -RequestedMode $resolvedWebsiteInstallMode `
+    -SourceControlProvider $selectedProvider `
     -OverrideMap $websiteOverrideMap
   if ($websiteUpdateResult.ReportPath) {
     Info "Website merge report: $($websiteUpdateResult.ReportPath)"

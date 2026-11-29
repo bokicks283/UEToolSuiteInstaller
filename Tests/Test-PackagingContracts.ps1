@@ -423,6 +423,7 @@ try {
   $providerManifest = $manifestText | ConvertFrom-Json
   Assert-Condition -Name "Perforce manages its own ignore policy" -Condition (@($providerManifest.sourceControlProviders.Perforce.managedTextItems).Count -eq 1 -and $providerManifest.sourceControlProviders.Perforce.managedTextItems[0] -eq '.p4ignore') -PassDetail 'Perforce ignore policy' -FailDetail 'unexpected provider assets'
   Assert-Condition -Name "Perforce installs no Git hook assets" -Condition (@($providerManifest.sourceControlProviders.Perforce.projectItems).Count -eq 0) -PassDetail 'no hooks' -FailDetail 'unexpected project assets'
+  Assert-Condition -Name "Perforce website excludes Git-only ignore file" -Condition ('website/.gitignore' -in $providerManifest.sourceControlProviders.Perforce.excludedWebsiteItems) -PassDetail 'provider-specific exclusion' -FailDetail 'Git-only website asset would be installed'
   Assert-Condition -Name "Git retains hook assets" -Condition ('.githooks' -in $providerManifest.sourceControlProviders.Git.projectItems -and 'Scripts/git-hooks' -in $providerManifest.sourceControlProviders.Git.projectItems) -PassDetail 'Git hooks retained' -FailDetail 'Git hook contract changed'
   $docsIndex = Get-Content (Join-Path $repoRoot 'payload/docs-managed-file-index.json') -Raw | ConvertFrom-Json
   Assert-Condition -Name "Perforce guide is managed documentation" -Condition ('Docs/WorkflowStandards/CLI/Perforce.md' -in $docsIndex.files.relativePath) -PassDetail 'managed guide' -FailDetail 'missing guide'

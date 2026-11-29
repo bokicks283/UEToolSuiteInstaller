@@ -16,7 +16,8 @@ try {
   Set-Location -LiteralPath $project
   Write-TestUtf8NoBomFile (Join-Path $project '.ue-tools/source-control.json') '{"schemaVersion":1,"provider":"Perforce"}'
   Write-TestUtf8NoBomFile (Join-Path $project 'Docs/Start.md') "# Before`n"
-  Write-TestUtf8NoBomFile (Join-Path $project '.p4ignore') "# Project rules`nPrivateExtra/`n"
+  $originalIgnorePolicy="# Project rules`nPrivateExtra/`n.gitignore`n.gitattributes`n"
+  Write-TestUtf8NoBomFile (Join-Path $project '.p4ignore') $originalIgnorePolicy
   foreach($name in @('Move','Delete','Rollback')){Write-TestUtf8NoBomFile (Join-Path $project "Docs/$name.md") "# $name`n"}
   Write-TestUtf8NoBomFile (Join-Path $project 'Content/Lock.uasset') 'Disposable binary fixture'
   Invoke-TestP4 $fixture @('add',(Join-Path $project '...'))|Out-Null
@@ -84,6 +85,8 @@ try {
   Write-Host '[PASS] Real Perforce install/init excludes Git assets and exposes installed provider status'
   $installOutput=@(& pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'Install-UEToolSuite.ps1') -TargetRepoRoot $project -GlobalCliRoot $globalRoot -SourceControlProvider Perforce) -join "`n"
   if($LASTEXITCODE -ne 0){throw "Full Perforce docs/website installation failed: $installOutput"}
+  if(Test-Path -LiteralPath (Join-Path $project 'website/.gitignore')){throw 'Perforce website installation created a Git-only ignore file.'}
+  if(-not [IO.File]::ReadAllText((Join-Path $project '.p4ignore')).StartsWith($originalIgnorePolicy,[StringComparison]::Ordinal)){throw 'Perforce installation altered existing ignore rules outside its managed block.'}
   Invoke-TestP4 $fixture @('reopen','-c','default',(Join-Path $project '...'))|Out-Null
   Invoke-TestP4 $fixture @('submit','-d','Disposable installed baseline')|Out-Null
   Write-Host '[PASS] Full installer stages authored website/docs and private ledgers, then submits only in the disposable fixture'
@@ -151,9 +154,15 @@ try {
   Invoke-TestP4 $fixture @('edit',$customCss)|Out-Null
   [IO.File]::AppendAllText($customCss,"`n/* Perforce project customization */`n")
   $stylesheet=Get-UEToolSuiteFileHash $customCss
+  $existingGitIgnore=Join-Path $project 'website/.gitignore'
+  Write-TestUtf8NoBomFile $existingGitIgnore "# Existing project-owned Git metadata`nProjectCache/`n"
+  Invoke-TestP4 $fixture @('add','-I','-f',$existingGitIgnore)|Out-Null
+  Invoke-TestP4 $fixture @('submit','-d','Disposable existing Git metadata',$existingGitIgnore)|Out-Null
+  $existingGitIgnoreHash=Get-UEToolSuiteFileHash $existingGitIgnore
   $upgrade=@(& pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'Install-UEToolSuite.ps1') -TargetRepoRoot $project -GlobalCliRoot $globalRoot -SourceControlProvider Perforce) -join "`n"
   if($LASTEXITCODE -ne 0 -or (Get-UEToolSuiteFileHash (Join-Path $project 'website/src/css/custom.css')) -ne $stylesheet){throw "Perforce upgrade lost project-owned website customization: $upgrade"}
   if([IO.File]::ReadAllText((Join-Path $project '.p4ignore')) -notlike '*PrivateExtra/*'){throw 'Managed ignore update lost project rules.'}
+  if((Get-UEToolSuiteFileHash $existingGitIgnore) -ne $existingGitIgnoreHash -or (Get-UEToolSuiteP4PathState $project 'website/.gitignore').Action){throw 'Perforce upgrade modified or deleted existing Git-only metadata.'}
   Invoke-TestP4 $fixture @('reopen','-c','default',(Join-Path $project '...'))|Out-Null
   Invoke-TestP4 $fixture @('submit','-d','Disposable upgraded suite')|Out-Null
   Invoke-TestP4 $fixture @('sync','//depot/...') -Client $fixture.ClientB|Out-Null

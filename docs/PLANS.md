@@ -1,5 +1,21 @@
 # Execution plans
 
+## Perforce installer Git-only website asset and ignore policy (2026-11-25)
+
+User acceptance in CrimeGame exposed a missing provider boundary: the shared website index included `website/.gitignore`, which the migrated project's P4IGNORE correctly rejects. Failure occurred in transaction preflight; the project marker remained 1.4.0 and no files were opened.
+
+- [x] Reproduce with an isolated P4 fixture that ignores Git-only files.
+- [x] Add explicit provider website exclusions, retaining Git packaging and preserving existing project copies during managed updates.
+- [x] Expand the default P4 managed block with generated IDE/build/package, cache, log/temp, editor-local and DCC recovery patterns; retain authored asset/build-resource/library exceptions.
+- [x] Reproduce and fix inherited WhatIf preventing the disposable installer planner from building its runtime.
+- [x] Reproduce Git deduplication removing duplicate project P4 rules; give `.p4ignore` a block-only update path that preserves surrounding rule order and text.
+- [x] Validate provider ignore/preview cases, packaging, Git installer and complete P4 install/upgrade/team workflows.
+- [x] Confirm CrimeGame dry run passes without modifying project files or pending actions; leave the actual install to the user's acceptance pass.
+
+Policy: existing `.p4ignore` content outside the Perforce managed markers remains untouched, including the historical Git-derived block. Do not mechanically replace the project's policy or bypass ignored-file validation.
+
+Validation: `Tests/Run-UEToolSuiteTests.ps1 -Name perforce-providers -FailFast` passed including effective ignore/addability and no-write WhatIf checks; `-Name packaging-contracts` passed 609 assertions; `-Name installer` passed 230 assertions. The user's CrimeGame install arguments with `-WhatIf` passed; `.p4ignore` and the 1.4.0 marker hashes stayed unchanged and `p4 opened` remained empty. PowerShell AST checks and `git diff --check` passed. `-Name perforce` passed in 256.7 seconds, including preserved project ignore text, no newly installed Git-only website file, preservation of an existing tracked Git-only file, upgrades and second-user/client initialization.
+
 ## Git and Perforce project support (2026-11-16)
 
 Status: provider implementation and automated validation complete; awaiting user acceptance. Live Unreal, GUI/browser acceptance and team deployment remain manual gates. See the linked plan's implementation record for commands, results and limits.

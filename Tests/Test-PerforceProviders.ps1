@@ -22,13 +22,20 @@ try{
   Invoke-TestP4 $fixture @('add',(Join-Path $project '...'))|Out-Null
   Invoke-TestP4 $fixture @('submit','-d','Provider fixture baseline')|Out-Null
   Set-Location -LiteralPath $project
-  foreach($relative in @('.ue-tools/local/probe.json','.ue-tools/state/probe.json','website/node_modules/probe.js','website/build/probe.html','website/static/ue-tools/editor-runtime.json','.ignore')){
+  foreach($relative in @('.ue-tools/local/probe.json','.ue-tools/state/probe.json','website/node_modules/probe.js','website/build/probe.html','website/static/ue-tools/editor-runtime.json','.ignore','website/.gitignore','website/.env.local','website/.cache-loader/cache','Plugins/Nested/Plugin/Binaries/Test.dll','Plugins/Nested/Plugin/Intermediate/Build.obj','Build/Receipts/Game.target','Game.pak','Game.pdb','Logs/session.log','ArtSource/Props/Test.blend1','desktop.ini','Config/DefaultEditorUserSettings.ini')){
     if(-not @(Invoke-UEToolSuiteP4 $project @('ignores','-i',(Join-Path $project $relative)) -AllowEmpty).Count){throw "Managed Perforce ignore policy did not ignore $relative"}
   }
-  foreach($relative in @('Docs/Page.md','website/src/custom.ts','.ue-tools/workspace-settings/team.jsonc','.ue-tools/source-control.json')){
+  foreach($relative in @('Docs/Page.md','website/src/custom.ts','.ue-tools/workspace-settings/team.jsonc','.ue-tools/source-control.json','Build/Windows/Application.ico','Plugins/ThirdParty/Lib/Required.lib','Content/Test.uasset','Content/Test.umap','.vscode/settings.json','ArtSource/Props/Test.blend')){
     if(@(Invoke-UEToolSuiteP4 $project @('ignores','-i',(Join-Path $project $relative)) -AllowEmpty).Count){throw "Managed Perforce ignore policy hid authored file $relative"}
   }
   Write-Host '[PASS] Effective Perforce ignores exclude runtime outputs and retain authored/portable files'
+  $previewRuntime=Join-Path $scratch 'Preview Runtime'
+  $ignoreBefore=Get-UEToolSuiteFileHash (Join-Path $project '.p4ignore')
+  $providerBefore=Get-UEToolSuiteFileHash (Join-Path $project '.ue-tools/source-control.json')
+  $preview=@(& pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'Install-UEToolSuite.ps1') -TargetRepoRoot $project -GlobalCliRoot $previewRuntime -SourceControlProvider Perforce -SkipDocs -SkipWebsite -WhatIf 2>&1) -join "`n"
+  if($LASTEXITCODE -ne 0){throw "Perforce installer preview failed: $preview"}
+  if((Test-Path -LiteralPath $previewRuntime) -or (Get-UEToolSuiteFileHash (Join-Path $project '.p4ignore')) -ne $ignoreBefore -or (Get-UEToolSuiteFileHash (Join-Path $project '.ue-tools/source-control.json')) -ne $providerBefore -or @(Invoke-UEToolSuiteP4 $project @('opened') -AllowEmpty).Count){throw 'Installer preview changed project bytes, global runtime or pending actions.'}
+  Write-Host '[PASS] Installer WhatIf plans in scratch without applying project/runtime/provider changes'
   $clientForm=Invoke-TestP4 $fixture @('client','-o',$fixture.ClientA)
   Invoke-TestP4 $fixture @('client','-i') -InputText ($clientForm.Replace('noallwrite','allwrite'))|Out-Null
   Invoke-TestP4 $fixture @('sync','-f',(Join-Path $project 'Read.txt'))|Out-Null
