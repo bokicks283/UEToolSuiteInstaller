@@ -2501,6 +2501,21 @@ function Update-ManagedTextFile {
 
   $targetText = Get-Content -LiteralPath $destination -Raw
   if ($RelativePath -eq '.p4ignore') {
+    $originalTargetText = $targetText
+    # Correct known Git-template boilerplate copied during a P4 migration.
+    # Only exact comment lines change; keep every project rule and its order.
+    $commentLabels = @{
+      '# >>> ue tool suite git ignore >>>' = '# >>> ue tool suite perforce legacy ignore >>>'
+      '# <<< ue tool suite git ignore <<<' = '# <<< ue tool suite perforce legacy ignore <<<'
+      '# Unreal Engine GitIgnore' = '# Unreal Engine Perforce Ignore'
+      '# Git LFS files (Handled by .gitattributes)' = '# Unreal assets (Perforce file types)'
+      '# NOTE: Do NOT add *.uasset or *.umap here - put that in .gitattributes instead.' = '# Keep *.uasset and *.umap addable; configure their Perforce file types separately.'
+      '# Perforce migration: Git metadata and local P4 connection settings' = '# Perforce exclusions for legacy version-control metadata and local connection settings'
+      '# Nested website/.gitignore rules (website/.gitignore is Git-only)' = '# Perforce exclusions for website-local environment files and logs'
+    }
+    foreach ($label in $commentLabels.Keys) {
+      $targetText = [regex]::Replace($targetText, '(?m)^' + [regex]::Escape($label) + '(?=\r?$)', [string]$commentLabels[$label])
+    }
     # P4 rule order and project-owned duplicates can affect later negations.
     # Replace only our marked block; do not run Git's legacy/dedup cleanup.
     $newline = if ($targetText.Contains("`r`n")) { "`r`n" } else { "`n" }
@@ -2513,7 +2528,7 @@ function Update-ManagedTextFile {
       $separator = if ($targetText.EndsWith("`n")) { $newline } else { $newline + $newline }
       $updated = $targetText + $separator + $block
     }
-    if ($updated -ceq $targetText) { return $false }
+    if ($updated -ceq $originalTargetText) { return $false }
     Copy-ToBackup -TargetRoot $TargetRoot -RelativePath $RelativePath -ExistingPath $destination -BackupRoot $BackupRoot
     if ($PSCmdlet.ShouldProcess($destination, 'Update Perforce managed ignore block')) {
       Write-Utf8NoBomFile -Path $destination -Content $updated

@@ -90,3 +90,7 @@ A failed transaction restores its own file bytes and pending metadata, including
 If rollback cannot finish, the error identifies `.ue-tools/local/transactions/<id>/journal.json`. Keep that directory. It records affected paths, original pending actions/changelists, and numbered byte backups. Compare those paths with `p4 opened` and the local files before recovering; never run a workspace-wide revert to clear a suite error. A concurrent edit that prevents rollback is preserved and reported.
 
 The suite reports completion without submitting. If installation succeeds but optional init fails, resolve the reported prerequisite and rerun `ue init`; reinstalling or discarding pending work is unnecessary.
+
+Successful transactions list each changed project-relative path. `P4` entries show the pending action and changelist, including files already opened before the operation. `LOCAL` entries identify generated files or private state that were changed on disk without opening them in Perforce. The total counts both categories; nothing is automatically submitted.
+
+Disposable `%TEMP%/uetools-plan-*` staging trees are removed when planning and application finish, including failures. Cleanup failures produce a warning with the exact directory. Forced process termination or a machine shutdown can interrupt cleanup. Recovery journals for incomplete rollback are deliberately retained as described above; they are not disposable staging trees.

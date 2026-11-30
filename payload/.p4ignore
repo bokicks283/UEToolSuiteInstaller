@@ -1,6 +1,8 @@
 # >>> ue tool suite perforce ignore >>>
 # Authored Docs, website sources and portable Team settings remain addable.
 # This managed block supplements existing project rules; it does not replace them.
+# P4IGNORE syntax: ** crosses directories; * matches within a path component.
+# Use ** here, not the depot/stream wildcard ... . See the P4IGNORE CLI reference.
 
 # Version-control metadata and machine-local connections
 .git/
@@ -31,14 +33,14 @@ website/.env.test.local
 website/.env.production.local
 
 # Unreal generated directories, including nested plugins
-**/Binaries/
-**/Intermediate/
-**/Saved/
-**/DerivedDataCache/
-**/DerivedDataCacheBoot/
-**/FileOpenOrder/
-**/node_modules/
-**/*Results/
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+DerivedDataCacheBoot/
+FileOpenOrder/
+node_modules/
+*Results/
 Build/Receipts/
 Build/Windows/FileOpenOrder/
 
@@ -63,6 +65,7 @@ CMakeLists.txt.user*
 .ignore
 .vscode/compileCommands*.json
 .vscode/*.rsp
+.vscode/c_cpp_properties.json
 
 # Compiled/debug and packaged output; do not blanket-ignore authored Build/,
 # plugin libraries, executables, textures or Unreal asset files.
@@ -81,11 +84,15 @@ CMakeLists.txt.user*
 # Editor-local preferences, autosaves and DCC recovery files
 Config/DefaultEditorPerProjectUserSettings.ini
 Config/DefaultEditorUserSettings.ini
-**/Autosaves/
-**/Backup/
+Autosaves/
+Backup/
+ArtSource/*.blend1
 ArtSource/**/*.blend1
+ArtSource/*.blend2
 ArtSource/**/*.blend2
+ArtSource/*_autosave.*
 ArtSource/**/*_autosave.*
+ArtSource/~$*
 ArtSource/**/~$*
 
 # Logs, temporary files and operating-system metadata

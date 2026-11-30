@@ -2,13 +2,13 @@
 
 ## Perforce integration
 
-Run `pwsh -NoLogo -NoProfile -File Tests/Run-UEToolSuiteTests.ps1 -Name 'perforce*' -FailFast` with `p4` available and `UE_TOOLS_TEST_P4D` pointing to a local test `p4d.exe`. This selects `perforce`, `perforce-providers`, and `perforce-workspace`. The fixture also recognizes `%TEMP%\uetools-perforce-test-tools\p4d.exe`. Use an official Perforce server executable; do not point the suite at a production server.
+Run `pwsh -NoLogo -NoProfile -File Tests/Run-UEToolSuiteTests.ps1 -Name 'perforce*' -FailFast` with `p4` available and `UE_TOOLS_TEST_P4D` pointing to a local test `p4d.exe`. This selects `perforce`, `perforce-providers`, `perforce-workspace`, and `perforce-ignore-syntax`. The last suite needs only the local P4 matcher and does not connect to a server. The fixture also recognizes `%TEMP%\uetools-perforce-test-tools\p4d.exe`. Use an official Perforce server executable; do not point the suite at a production server.
 
 The suite starts its own Unicode server on a loopback port and creates disposable clients, local configuration and user-state directories. It restores process environment and terminates only its own fixture processes. Submission is used only to prepare fixture baselines; production suite operations never submit. This suite is opt-in for ordinary development because it needs p4d, and is an explicit release gate.
 
 ## Suite inventory
 
-`Tests/ToolSuiteManifest.ps1` is the authoritative inventory and currently exposes 20 named suites. The table highlights their entrypoints and constraints; consult the manifest for selection defaults.
+`Tests/ToolSuiteManifest.ps1` is the authoritative inventory and currently exposes 21 named suites. The table highlights their entrypoints and constraints; consult the manifest for selection defaults.
 
 | Suite id | File | Category | Installed fixture required | Exclusive | Default | Behavior covered |
 |---|---|---|---|---|---|---|
@@ -16,6 +16,7 @@ The suite starts its own Unicode server on a loopback port and creates disposabl
 | `perforce` | `Tests/Test-Perforce.ps1` | source-control | no | no | no | real transactions, HTTP authoring, install/upgrade and teammate bootstrap |
 | `perforce-providers` | `Tests/Test-PerforceProviders.ps1` | source-control | no | no | no | clients, mapping, ignores, pending-state concurrency, auth and offline failures |
 | `perforce-workspace` | `Tests/Test-PerforceWorkspace.ps1` | source-control | no | no | no | generation, settings provenance/adoption and tracked-output protection |
+| `perforce-ignore-syntax` | `Tests/Test-PerforceIgnoreSyntax.ps1` | source-control | no | no | no | every payload ignore rule, root/nested witnesses, directory scope, comments and negation |
 | `workspace-settings` | `Tests/Test-WorkspaceSettings.ps1` | unreal | no | no | yes | layered settings, provenance, conflicts and adoption |
 | `update-commands` | `Tests/Test-UpdateCommands.ps1` | update | no | no | yes | release lookup and project update contracts |
 | `multiplayer-launcher` | `Tests/Test-MultiplayerLauncher.ps1` | multiplayer | no | no | yes | launch selection, process ownership, logs and summaries |

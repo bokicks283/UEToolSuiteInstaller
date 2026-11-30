@@ -17,6 +17,8 @@ try {
   Write-TestUtf8NoBomFile (Join-Path $project '.ue-tools/source-control.json') '{"schemaVersion":1,"provider":"Perforce"}'
   Write-TestUtf8NoBomFile (Join-Path $project 'Docs/Start.md') "# Before`n"
   $originalIgnorePolicy="# Project rules`nPrivateExtra/`n.gitignore`n.gitattributes`n"
+  $originalIgnorePolicy+="# >>> ue tool suite git ignore >>>`n# Unreal Engine GitIgnore`n# Git LFS files (Handled by .gitattributes)`n# NOTE: Do NOT add *.uasset or *.umap here - put that in .gitattributes instead.`nProjectCache/`n# <<< ue tool suite git ignore <<<`n"
+  $expectedIgnorePolicy="# Project rules`nPrivateExtra/`n.gitignore`n.gitattributes`n# >>> ue tool suite perforce legacy ignore >>>`n# Unreal Engine Perforce Ignore`n# Unreal assets (Perforce file types)`n# Keep *.uasset and *.umap addable; configure their Perforce file types separately.`nProjectCache/`n# <<< ue tool suite perforce legacy ignore <<<`n"
   Write-TestUtf8NoBomFile (Join-Path $project '.p4ignore') $originalIgnorePolicy
   foreach($name in @('Move','Delete','Rollback')){Write-TestUtf8NoBomFile (Join-Path $project "Docs/$name.md") "# $name`n"}
   Write-TestUtf8NoBomFile (Join-Path $project 'Content/Lock.uasset') 'Disposable binary fixture'
@@ -86,7 +88,7 @@ try {
   $installOutput=@(& pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'Install-UEToolSuite.ps1') -TargetRepoRoot $project -GlobalCliRoot $globalRoot -SourceControlProvider Perforce) -join "`n"
   if($LASTEXITCODE -ne 0){throw "Full Perforce docs/website installation failed: $installOutput"}
   if(Test-Path -LiteralPath (Join-Path $project 'website/.gitignore')){throw 'Perforce website installation created a Git-only ignore file.'}
-  if(-not [IO.File]::ReadAllText((Join-Path $project '.p4ignore')).StartsWith($originalIgnorePolicy,[StringComparison]::Ordinal)){throw 'Perforce installation altered existing ignore rules outside its managed block.'}
+  if(-not [IO.File]::ReadAllText((Join-Path $project '.p4ignore')).StartsWith($expectedIgnorePolicy,[StringComparison]::Ordinal)){throw 'Perforce installation changed project rules or retained incorrect Git boilerplate.'}
   Invoke-TestP4 $fixture @('reopen','-c','default',(Join-Path $project '...'))|Out-Null
   Invoke-TestP4 $fixture @('submit','-d','Disposable installed baseline')|Out-Null
   Write-Host '[PASS] Full installer stages authored website/docs and private ledgers, then submits only in the disposable fixture'

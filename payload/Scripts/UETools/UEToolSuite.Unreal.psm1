@@ -1586,7 +1586,8 @@ function Restore-ProjectFileArtifactSnapshot {
         $generatedContent = Get-Content -LiteralPath $workspaceSnapshot.Path -Raw
         $generatedWorkspace = ConvertFrom-UEToolSuiteJsoncText -Text $generatedContent -SourceName $workspaceSnapshot.Path
         [void](Invoke-UEToolSuiteWorkspaceSync -RepoRoot $ProjectContext.RepoRoot -WorkspacePath $workspaceSnapshot.Path -PristineOverride $generatedWorkspace -PreviousWorkspaceContent $generatedContent -NonInteractive)
-        Warn "Initialized provenance for newly generated VS Code workspace: $($workspaceSnapshot.Path)"
+        if(Test-UEToolSuiteSourceControlStaging){Info "Prepared provenance for newly generated workspace; project transaction is still pending: $($workspaceSnapshot.Path)"}
+        else{Warn "Initialized provenance for newly generated VS Code workspace: $($workspaceSnapshot.Path)"}
       }
       catch {
         Remove-Item -LiteralPath $workspaceSnapshot.Path -Force -ErrorAction SilentlyContinue
@@ -1614,7 +1615,8 @@ function Restore-ProjectFileArtifactSnapshot {
         -PristineOverride $generatedWorkspace `
         -PreviousWorkspaceContent $workspaceSnapshot.Content `
         -NonInteractive)
-      Ok "Reconciled owned VS Code workspace settings after project-file regeneration: $($workspaceSnapshot.Path)"
+      if(Test-UEToolSuiteSourceControlStaging){Info "Prepared workspace settings; project transaction is still pending: $($workspaceSnapshot.Path)"}
+      else{Ok "Reconciled owned VS Code workspace settings after project-file regeneration: $($workspaceSnapshot.Path)"}
     }
     catch {
       Err "Could not reconcile VS Code workspace settings after project-file regeneration. Restoring the pre-regen workspace file and stopping before build."
@@ -1871,6 +1873,8 @@ if ($shouldRunRegen) {
         Invoke-UEToolSuiteUnrealRuntime @stagedArgs
       }finally{$script:ResolvedRepoRoot=$originalRoot;Set-Location -LiteralPath $savedLocation}
     }
+    if(-not $SkipSettingsSync){Ok "Applied generated project files and reconciled workspace settings in: $originalRoot"}
+    else{Ok "Applied generated project files in: $originalRoot"}
   }else{
   $artifactSnapshot = New-ProjectFileArtifactSnapshot -ProjectContext $projectContext -WorkspacePathOverride $WorkspacePath
   Invoke-Regenerate-ProjectFiles $uprojectPath $engineRoot $WorkspacePath
@@ -1907,11 +1911,12 @@ else {
 if ($shouldRunBuild) {
   Build-Target $engineRoot $uprojectPath $selectedBuild.Target $selectedBuild.Platform $selectedBuild.Config
 }
-else {
+elseif (-not (Test-UEToolSuiteSourceControlStaging)) {
   Warn "Skipping build..."
 }
 
-Success "Done."
+if(Test-UEToolSuiteSourceControlStaging){Info 'Regeneration plan prepared; project transaction is still pending.'}
+else{Success "Done."}
 return
 }
 

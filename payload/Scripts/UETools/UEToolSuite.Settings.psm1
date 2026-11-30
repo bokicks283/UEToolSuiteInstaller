@@ -460,18 +460,21 @@ function ConvertTo-UEToolSuiteWorkspaceFileText { param($Value,[string]$NewLine=
 function Set-UEToolSuiteGeneratedBuildTaskCommands {
   param([Parameter(Mandatory)][System.Collections.IDictionary]$Workspace,[Parameter(Mandatory)]$Context)
   if (-not $Workspace.Contains('tasks') -or -not ($Workspace.tasks -is [System.Collections.IDictionary])) { return }
-  $scriptPath = Join-Path $Context.RepoRoot 'Scripts\ue-tools.ps1'
+  $projectRoot = Get-UEToolSuiteOriginalPath $Context.RepoRoot
+  $projectPath = Get-UEToolSuiteOriginalPath $Context.Project.UProjectPath
+  $workspacePath = Get-UEToolSuiteOriginalPath $Context.WorkspacePath
+  $scriptPath = Join-Path $projectRoot 'Scripts\ue-tools.ps1'
   if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) { return }
   foreach ($task in @($Workspace.tasks.tasks)) {
     if (-not ($task -is [System.Collections.IDictionary])) { continue }
     if ([string]$task.label -notmatch ' (Build|Rebuild)$' -or [string]$task.command -notmatch '(?i)(^|[\\/])Build\.bat$') { continue }
     $args = @($task.args)
-    if ($args.Count -lt 4 -or [string]$args[1] -ne 'Win64' -or [string]$args[3] -ne $Context.Project.UProjectPath) { continue }
+    if ($args.Count -lt 4 -or [string]$args[1] -ne 'Win64' -or [string]$args[3] -ne $projectPath) { continue }
     $task.command = 'pwsh'
-    $task.args = @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',$scriptPath,'build','-NoRegen','-NonInteractive','-Target',[string]$args[0],'-Platform',[string]$args[1],'-Config',[string]$args[2],'-UProjectPath',[string]$args[3],'-WorkspacePath',$Context.WorkspacePath)
+    $task.args = @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',$scriptPath,'build','-NoRegen','-NonInteractive','-Target',[string]$args[0],'-Platform',[string]$args[1],'-Config',[string]$args[2],'-UProjectPath',[string]$args[3],'-WorkspacePath',$workspacePath)
     $task.type = 'process'
     if (-not ($task.options -is [System.Collections.IDictionary])) { $task.options = [ordered]@{} }
-    $task.options.cwd = $Context.RepoRoot
+    $task.options.cwd = $projectRoot
   }
 }
 
@@ -561,7 +564,7 @@ function Invoke-UEToolSuiteWorkspaceSync {
     (Test-UEToolSuiteWorkspaceValueEqual $state.pristine $candidatePristine) -and
     (Test-UEToolSuiteWorkspaceValueEqual $state.effective $plan.Effective) -and
     ([string]$state.profileId -eq $context.Paths.ProfileId) -and
-    ([string]$state.workspacePath -eq $context.WorkspacePath)
+    ([string]$state.workspacePath -eq (Get-UEToolSuiteOriginalPath $context.WorkspacePath))
   )
   $plan | Add-Member -NotePropertyName StateWouldChange -NotePropertyValue (-not $stateMatches)
   $newState=New-UEToolSuiteWorkspaceState $context $candidatePristine $plan.Effective

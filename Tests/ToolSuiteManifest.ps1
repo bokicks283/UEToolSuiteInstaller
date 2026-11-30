@@ -45,6 +45,15 @@ function Get-UEToolSuiteTestManifest {
 
   @(
     (New-UEToolSuiteTestEntry `
+      -Id "perforce-ignore-syntax" `
+      -Name "Perforce Ignore Syntax" `
+      -Path "Tests/Test-PerforceIgnoreSyntax.ps1" `
+      -Category "source-control" `
+      -Description "Checks every payload ignore pattern against isolated root/nested witnesses using the real local P4 matcher." `
+      -DefaultEnabled $false `
+      -SupportsFailFast $true)
+
+    (New-UEToolSuiteTestEntry `
       -Id "perforce-workspace" `
       -Name "Perforce Workspace Integration" `
       -Path "Tests/Test-PerforceWorkspace.ps1" `

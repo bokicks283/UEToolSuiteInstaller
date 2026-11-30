@@ -24,7 +24,7 @@ function Convert-UEToolSuiteStagedText {
 
 function Test-UEToolSuiteGeneratedLocalFile {
   param([string]$RelativePath)
-  return ($RelativePath.Replace('\','/') -match '(^[^/]+\.(code-workspace|sln|slnx)$|^\.ignore$|^\.vscode/.*(\.rsp$|compileCommands.*\.json$))')
+  return ($RelativePath.Replace('\','/') -match '(^[^/]+\.(code-workspace|sln|slnx)$|^\.ignore$|^\.vscode/c_cpp_properties\.json$|^\.vscode/.*(\.rsp$|compileCommands.*\.json$))')
 }
 
 function Resolve-UEToolSuiteTransactionPath {
@@ -410,12 +410,14 @@ function Invoke-UEToolSuiteFileTransaction {
           & $rememberMetadata $relative
         }
       }
+      $reportStates=@{}
       foreach($change in $Changes){
         $relative=[string]$change.Path
         if(Test-UEToolSuitePrivatePath $relative){continue}
         $state=$states[$relative]
         $expected=if($Moves.Contains($relative) -and $state.Tracked){'move/delete'}elseif($movedDestinations.Contains($relative)){'move/add'}elseif($null -eq $change.Bytes){if($state.Tracked){'delete'}else{''}}elseif($state.Action){$state.Action}elseif($state.Tracked){'edit'}elseif(Test-UEToolSuiteGeneratedLocalFile $relative){''}else{'add'}
-        if((Get-UEToolSuiteP4PathState $RepoRoot $relative).Action -ne $expected){throw "Perforce did not prepare the requested action '$expected' for $relative"}
+        $reportStates[$relative]=Get-UEToolSuiteP4PathState $RepoRoot $relative
+        if($reportStates[$relative].Action -ne $expected){throw "Perforce did not prepare the requested action '$expected' for $relative"}
       }
     }
     if ($AfterApply) { & $AfterApply }
@@ -427,7 +429,19 @@ function Invoke-UEToolSuiteFileTransaction {
     }
     if ($journalRoot) { try { Remove-Item -LiteralPath $journalRoot -Recurse -Force } catch { Write-Warning "Operation completed; recovery journal cleanup failed: $journalRoot" } }
     if ($context.Provider -eq 'Perforce') {
-      Write-Host ("[SourceControl] Applied {0} file change(s). Pending changes were not submitted.{1}" -f $Changes.Count, $(if($changeNumber){" New changes: changelist $changeNumber."}else{''}))
+      Write-Host ("[SourceControl] Applied {0} file change(s). Nothing was submitted." -f $Changes.Count)
+      foreach($change in $Changes | Sort-Object Path){
+        $relative=[string]$change.Path
+        $operation=if($null -eq $change.Bytes){'delete'}elseif($null -eq $original[$relative]){'add'}else{'edit'}
+        $pending=$reportStates[$relative]
+        if($pending -and $pending.Action){
+          Write-Host "[SourceControl] P4 $($pending.Action) $relative (changelist $($pending.Change))"
+        }elseif($states[$relative].Action -eq 'add' -and $null -eq $change.Bytes){
+          Write-Host "[SourceControl] P4 cancel-add $relative (removed from changelist $($states[$relative].Change))"
+        }else{
+          Write-Host "[SourceControl] LOCAL $operation $relative (not opened in Perforce)"
+        }
+      }
     }
   }
   catch {
@@ -524,11 +538,12 @@ function Invoke-UEToolSuiteStagedMutation {
   # The plan runs only in a disposable tree, even when the caller requested
   # WhatIf. The resulting transaction, not the planner, controls actual writes.
   $WhatIfPreference = $false
+  $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot -ErrorAction Stop).Path
   $stage = Join-Path ([IO.Path]::GetTempPath()) ('uetools-plan-' + [guid]::NewGuid().ToString('N'))
   $stageRoot = Join-Path $stage (Split-Path -Leaf $RepoRoot)
   $originalLocation = Get-Location
-  New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
   try {
+    New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
     foreach($relative in $RelativePaths){if(Test-Path -LiteralPath (Resolve-UEToolSuiteContainedPath $RepoRoot $relative) -PathType Container){[IO.Directory]::CreateDirectory((Resolve-UEToolSuiteContainedPath $stageRoot $relative))|Out-Null}}
     $before = Get-UEToolSuiteScopedFiles $RepoRoot $RelativePaths
     $readSet = @{}
@@ -587,10 +602,15 @@ function Invoke-UEToolSuiteStagedMutation {
   }
   finally {
     $restoreLocation=if(Test-Path -LiteralPath $originalLocation.Path -PathType Container){$originalLocation.Path}else{$RepoRoot}
-    Set-Location -LiteralPath $restoreLocation
+    try { Set-Location -LiteralPath $restoreLocation }
+    finally {
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
     if (-not ([IO.Path]::GetFullPath($stage)).StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe stage cleanup path.' }
-    Remove-Item -LiteralPath $stage -Recurse -Force
+    if(Test-Path -LiteralPath $stage){
+      try { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Stop }
+      catch { Write-Warning "Temporary staging cleanup failed; remove this directory after the command finishes: $stage. $($_.Exception.Message)" }
+    }
+    }
   }
 }
 
