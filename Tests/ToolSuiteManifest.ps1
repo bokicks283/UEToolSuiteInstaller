@@ -45,6 +45,50 @@ function Get-UEToolSuiteTestManifest {
 
   @(
     (New-UEToolSuiteTestEntry `
+      -Id "perforce-ignore-syntax" `
+      -Name "Perforce Ignore Syntax" `
+      -Path "Tests/Test-PerforceIgnoreSyntax.ps1" `
+      -Category "source-control" `
+      -Description "Checks every payload ignore pattern against isolated root/nested witnesses using the real local P4 matcher." `
+      -DefaultEnabled $false `
+      -SupportsFailFast $true)
+
+    (New-UEToolSuiteTestEntry `
+      -Id "perforce-workspace" `
+      -Name "Perforce Workspace Integration" `
+      -Path "Tests/Test-PerforceWorkspace.ps1" `
+      -Category "source-control" `
+      -Description "Checks staged project generation and Team/User settings against a real isolated Perforce workspace." `
+      -DefaultEnabled $false `
+      -SupportsFailFast $true)
+
+    (New-UEToolSuiteTestEntry `
+      -Id "perforce-providers" `
+      -Name "Perforce Provider Contracts" `
+      -Path "Tests/Test-PerforceProviders.ps1" `
+      -Category "source-control" `
+      -Description "Validates stream/classic/alternate clients, ignore policy, authentication, mapping and offline failures." `
+      -DefaultEnabled $false `
+      -SupportsFailFast $true)
+
+    (New-UEToolSuiteTestEntry `
+      -Id "perforce" `
+      -Name "Perforce Integration" `
+      -Path "Tests/Test-Perforce.ps1" `
+      -Category "source-control" `
+      -Description "Uses an isolated local p4d and disposable clients to validate Perforce operations." `
+      -DefaultEnabled $false `
+      -SupportsFailFast $true)
+
+    (New-UEToolSuiteTestEntry `
+      -Id "project-discovery" `
+      -Name "Project Discovery" `
+      -Path "Tests/Test-ProjectDiscovery.ps1" `
+      -Category "runtime" `
+      -Description "Validates project discovery without a Git dependency and existing Git compatibility." `
+      -SupportsFailFast $true)
+
+    (New-UEToolSuiteTestEntry `
       -Id "multiplayer-launcher" `
       -Name "Multiplayer Launcher" `
       -Path "Tests/Test-MultiplayerLauncher.ps1" `

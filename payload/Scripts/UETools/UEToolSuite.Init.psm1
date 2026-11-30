@@ -138,30 +138,9 @@ function Resolve-UEToolSuiteInitRepoRoot {
     [switch]$AllowNonGit
   )
 
-  if ([string]::IsNullOrWhiteSpace($ExplicitRepoRoot)) {
-    $gitRoot = ((git rev-parse --show-toplevel 2>$null) | Select-Object -First 1)
-    if ([string]::IsNullOrWhiteSpace($gitRoot)) {
-      throw "Not inside a git repository (git rev-parse failed). Pass -RepoRoot when running from outside the repo."
-    }
-
-    return $gitRoot.Trim()
-  }
-
-  $candidate = [System.IO.Path]::GetFullPath($ExplicitRepoRoot)
-  if (-not (Test-Path -LiteralPath $candidate)) {
-    throw "RepoRoot does not exist: $candidate"
-  }
-
-  $gitRootFromCandidate = ((git -C $candidate rev-parse --show-toplevel 2>$null) | Select-Object -First 1)
-  if ([string]::IsNullOrWhiteSpace($gitRootFromCandidate)) {
-    if ($AllowNonGit) {
-      return (Resolve-Path -LiteralPath $candidate).Path
-    }
-
-    throw "RepoRoot is not inside a git repository: $candidate"
-  }
-
-  return $gitRootFromCandidate.Trim()
+  $root = Resolve-UEToolSuiteRepoRoot -ExplicitRepoRoot $ExplicitRepoRoot -InvocationName $InvocationName
+  if(-not $AllowNonGit -and (Get-UEToolSuiteSourceControlContext $root).Provider -ne 'Git'){throw "RepoRoot is not inside a git repository: $root"}
+  return $root
 }
 
 function Test-UEToolSuiteInitGitRepository {
@@ -309,6 +288,7 @@ function ConvertTo-UEToolSuiteInitParameters {
     "workspacepath" = "WorkspacePath"
     "config" = "Config"
     "platform" = "Platform"
+    "sourcecontrolprovider" = "SourceControlProvider"
   }
 
   $parameters = @{
@@ -395,6 +375,7 @@ Export-ModuleMember -Function `
 function Invoke-UEToolSuiteInitRuntime {
   [CmdletBinding()]
   param(
+    [ValidateSet('Auto','Git','Perforce')][string]$SourceControlProvider = 'Auto',
     [switch]$SkipLfsPull,
     [switch]$SkipUnrealSync,
     [switch]$SkipShellAliases,
@@ -1024,17 +1005,22 @@ function Invoke-UEToolSuiteInitRuntime {
   # This helps if a user has changed OutputRendering elsewhere.
   try { $PSStyle.OutputRendering = 'Host' } catch { }
   
-  # --- Require git ---
-  if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    throw "git not found. Install Git for Windows and try again."
-  }
-  
-  # --- Find repo root and move there ---
   $repoRoot = Resolve-InitRepoRoot -ExplicitRepoRoot $RepoRoot -AllowNonGit
-  
-  Set-Location $repoRoot
+  Set-Location -LiteralPath $repoRoot
+  $providerContext=Get-UEToolSuiteSourceControlContext -RepoRoot $repoRoot -Provider $SourceControlProvider
+  $isPerforce=$providerContext.Provider -eq 'Perforce'
+  $createdGitRepository=$false
   Info "Repo root: $repoRoot"
-
+  Info "Source control: $(if($isPerforce){'Perforce'}else{'Git'})"
+  if($isPerforce){
+    $providerContext=Get-UEToolSuiteSourceControlContext -RepoRoot $repoRoot -Provider Perforce -Online
+    $providerPath=Join-Path $repoRoot '.ue-tools/source-control.json'
+    $providerBytes=[Text.Encoding]::UTF8.GetBytes((@{schemaVersion=1;provider='Perforce'}|ConvertTo-Json)+"`n")
+    Invoke-UEToolSuiteFileTransaction -RepoRoot $repoRoot -Provider Perforce -Changes @([pscustomobject]@{Path='.ue-tools/source-control.json';Bytes=$providerBytes;ExpectedHash=(Get-UEToolSuiteFileHash $providerPath)})
+    Add-ToolReadiness -Tool 'Perforce client' -Status 'OK' -Detail "Client $($providerContext.Client) is available; existing pending work is preserved."
+    Add-ToolReadiness -Tool 'Git/LFS/hooks' -Status 'SKIP' -Detail 'Git-specific setup is not applicable to this Perforce project.'
+  } else {
+    if(-not(Get-Command git -ErrorAction SilentlyContinue)){throw 'git not found. Install Git for Windows and try again.'}
   $createdGitRepository = $false
   $isGitRepository = Test-UEToolSuiteInitGitRepository -RepoRoot $repoRoot
   if (-not $isGitRepository) {
@@ -1062,6 +1048,8 @@ function Invoke-UEToolSuiteInitRuntime {
     Add-ToolReadiness -Tool "git repository" -Status "OK" -Detail "Git repository already initialized."
   }
   
+  }
+
   $projectContextHelpers = Join-Path $script:InitScriptsRoot "Unreal\ProjectContext.ps1"
   if (-not (Test-Path -LiteralPath $projectContextHelpers)) {
     throw "Project context helpers not found: $projectContextHelpers"
@@ -1078,6 +1066,7 @@ function Invoke-UEToolSuiteInitRuntime {
     Warn "This is allowed, but keep generated workspace/tooling paths aligned with the current repo root."
   }
   
+  if(-not $isPerforce){
   # --- Ensure Git LFS is available and initialized ---
   if (-not (Get-Command git-lfs -ErrorAction SilentlyContinue)) {
     throw "git-lfs not found. Install Git LFS and try again."
@@ -1242,6 +1231,12 @@ function Invoke-UEToolSuiteInitRuntime {
   Write-Host "  usage: git conflicts <status|sync|continue|abort|restart|help>" -ForegroundColor Green
   Add-ToolReadiness -Tool "git conflict helpers" -Status "OK" -Detail "git ours/theirs/conflicts aliases configured."
   
+  } else {
+    foreach($required in @('Scripts/ue-tools.ps1')){if(-not(Test-Path -LiteralPath (Join-Path $repoRoot $required) -PathType Leaf)){throw "Required project helper missing: $required"}}
+    foreach($required in @('Unreal/ProjectContext.ps1','UETools/UEToolSuite.Art.psm1','UETools/UEToolSuite.AI.psm1')){if(-not(Test-Path -LiteralPath (Join-Path $script:InitScriptsRoot $required) -PathType Leaf)){throw "Required runtime helper missing: $required"}}
+    Add-ToolReadiness -Tool 'Perforce workflow' -Status 'OK' -Detail 'Use Perforce to sync/switch streams; run ue build and ue settings sync explicitly. No hooks are installed.'
+  }
+
   # --- Configure shell aliases for project scripts ---
   if ($SkipShellAliases) {
     Warn "Skipping shell alias install (SkipShellAliases set)."
@@ -1276,6 +1271,7 @@ function Invoke-UEToolSuiteInitRuntime {
     }
   }
   
+  if(-not $isPerforce){
   # --- Hook self-test ---
   $hookTest = Join-Path $repoRoot "Scripts\git-hooks\Test-Hooks.ps1"
   Info "Running hook self-test..."
@@ -1284,6 +1280,8 @@ function Invoke-UEToolSuiteInitRuntime {
   Ok "Hook self-test completed."
   Add-ToolReadiness -Tool "hook self-test" -Status "OK" -Detail "Scripts\git-hooks\Test-Hooks.ps1 completed."
   
+  }
+
   Initialize-DocsTooling `
     -ResolvedRepoRoot $repoRoot `
     -SkipAll:$SkipOptionalToolSetup `
@@ -1369,8 +1367,12 @@ function Invoke-UEToolSuiteInitRuntime {
   Show-ToolReadinessSummary
   Info "Next steps:"
   Write-Host "  - Open repo folder in VS Code" -ForegroundColor Cyan
-  Write-Host "  - Verify hooks by attempting a small commit" -ForegroundColor Cyan
-  Write-Host "  - During merge/rebase conflicts of binary files, use: git ours / git theirs" -ForegroundColor Cyan
+  if(-not $isPerforce){
+    Write-Host "  - Verify hooks by attempting a small commit" -ForegroundColor Cyan
+    Write-Host "  - During merge/rebase conflicts of binary files, use: git ours / git theirs" -ForegroundColor Cyan
+  } else {
+    Write-Host '  - Run ue p4 doctor, review pending changelists in P4V, and submit deliberately.' -ForegroundColor Cyan
+  }
   Write-Host "  - Run Unreal tools manually with: ue-tools help" -ForegroundColor Cyan
   if (Test-Path -LiteralPath (Join-Path $script:InitScriptsRoot "UETools\UEToolSuite.Docs.psm1") -PathType Leaf) {
     Write-Host "  - Run docs tools manually with: ue-tools docs help" -ForegroundColor Cyan

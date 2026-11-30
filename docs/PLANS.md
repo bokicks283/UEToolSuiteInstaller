@@ -1,5 +1,84 @@
 # Execution plans
 
+## Publish Perforce support as v1.5.0 (2026-11-30)
+
+User reported all acceptance tests and the requested regression suites passing. Release authorization covers committing the outstanding fixes, opening and merging feat/perforce-support into main, and publishing the new GitHub version/tag and installer.
+
+- [x] Confirm current version 1.5.0, latest published version 1.4.0, and unused v1.5.0 tag.
+- [x] Review outstanding changes and source-control status; retain current build cleanup behavior pending a separately approved design change.
+- [ ] Commit all reviewed source, documentation and regression changes with a detailed message.
+- [ ] Push feat/perforce-support, create a PR targeting main, and merge it.
+- [ ] Run the local publisher's release gates from clean origin/main, build the installer, and publish v1.5.0.
+- [ ] Verify merged PR, tag target, release and installer asset.
+
+## Per-file transaction reporting and temporary staging cleanup (2026-11-29)
+
+- [x] Reproduce missing per-file reporting with the isolated Perforce regeneration fixture.
+- [x] Report each committed path as a pending P4 action/changelist or a local filesystem action; explicitly state nothing was submitted.
+- [x] Protect stage creation and cleanup with finally, including cleanup when restoring the working directory fails; warn with the exact path if deletion fails.
+- [x] Verify stage removal after successful regeneration, planning errors and transaction rejection. Preserve incomplete-rollback recovery journals.
+- [x] Pass perforce-workspace (29.5 seconds) and packaging-contracts; document reporting and forced-termination limitations.
+
+An older empty PortableP4 staging directory was found under TEMP. Its removal was rejected by automatic approval review (blocked by policy) and it was left untouched. No files were present in that directory.
+
+## Workspace recovery after same-session suite update (2026-11-29)
+
+- [x] Inspect CrimeGame: 34 Team operations, no private provenance ledger, defaults still live; plan overlays read-only with zero conflicts.
+- [x] Reproduce stale provider classification across in-process CLI imports after an installed runtime update; reload the provider at CLI entry while preserving active staging contexts.
+- [x] Reproduce noncanonical forward-slash staged roots affecting first-run workspace comparisons; canonicalize the selected root before staging without relaxing provenance equality.
+- [x] Replace staged reconciliation/completion success messages with explicit pending-plan messages; report successful application only after the real transaction returns.
+- [x] Fix task-wrapper shim lookup, task paths and ledger no-op identity to use the original project when planning in a scoped tree that intentionally excludes Scripts.
+- [x] Complete focused failed-commit/cached-module regressions and shared workspace/regeneration/aliases/discovery/packaging checks.
+- [x] Update the installed runtime and run real regeneration without compilation; verify workspace bytes, all saved Team operations, valid ledger and pending metadata.
+
+The prior recommendation to retry regeneration did not address stale in-shell dependency imports. No Team overlay adoption or guard bypass is part of this repair. Final validation: P4 workspace regression passed (30.4 seconds), including same-session reload, active-stage preservation, failed-commit logging, original-project task wrapping, default-workspace recovery and byte-preserving repeat sync. Standard settings (52), regeneration (75), aliases (43), discovery and packaging (609) passed. Real CrimeGame regeneration completed with compilation disabled, the live workspace matches the ledger and the full 34-operation Team plan, Team bytes are unchanged, status reports Drift none / Conflicts 0, and a subsequent ordinary settings sync leaves workspace and ledger hashes unchanged. All 12 pending actions/changelists were preserved; nothing was submitted. Installed runtime hashes match payload. Original workspace backup: `%TEMP%/uetools-workspace-recovery-05aba0545c6a486f93a3d7c1139cb807`; final verification: `%TEMP%/uetools-workspace-recovery-39f3f67e1fc34cd39c06084ec62e8de1/verification.json`.
+
+## Perforce ignore semantics, labels and generated C++ properties (2026-11-29)
+
+- [x] Verify official P4IGNORE syntax and exercise the real P4 CLI against each payload rule independently.
+- [x] Reproduce root misses with leading `**/` in normal relative P4IGNORE configuration; use unanchored directory basenames for root/nested generated directories. Preserve scoped `ArtSource/**/` rules and add explicit direct-child recovery patterns.
+- [x] Reproduce ignored `.vscode/c_cpp_properties.json` failure with synthetic UVS output before the fix; classify that exact generated file as local when untracked and checkout-managed when tracked. Keep ignored authored JSON rejection intact.
+- [x] Relabel exact known Git-template comments in migrated P4 files, retaining every rule and leaving Git templates unchanged.
+- [x] Finish focused syntax/workspace/provider/packaging and P4 install/upgrade regression checks; update the installed CrimeGame runtime/policy while retaining pending changelist membership.
+- [ ] User reruns the actual Unreal build after the verified tooling update.
+
+References: [P4IGNORE CLI syntax](https://help.perforce.com/helix-core/server-apps/cmdref/current/content/CmdRef/P4IGNORE.html) explicitly supports `**` and forbids depot `...` in P4IGNORE; [p4 ignores](https://help.perforce.com/helix-core/server-apps/cmdref/current/content/CmdRef/p4_ignores.html) exposes the actual matching source/rule. Stream-spec Ignored fields are a different syntax/context. Exact CLI witnesses protect behavior beyond syntactic validity.
+
+Validation: `-Name perforce-ignore-syntax` passed all 89 rules against 150 isolated root/nested witnesses plus direct-child/nested recovery and token cases. `-Name perforce-workspace` passed new-local/tracked-checkout C++ properties and ignored-authored JSON rejection. `-Name perforce-providers` passed; packaging passed 609 assertions; standard workspace settings and regeneration passed 52 and 75 assertions. Complete `-Name perforce` passed in 243.4 seconds, including migrated comment labels and preserved project rules. AST and `git diff --check` passed. Targeted live update used `Install-UEToolSuite.ps1 -TargetRepoRoot C:\Users\Rim28\Projects\RonCrimeGameP4 -SourceControlProvider Perforce -SkipWebsite -SkipDocs -SkipArtSourceTools`; installed provider-module hash matches payload, project-owned ignore-rule sequence is unchanged, and all 12 pre-existing pending actions retain their action/type/changelist. Nothing was submitted and no real engine generation/build was run.
+
+## Perforce installer Git-only website asset and ignore policy (2026-11-25)
+
+User acceptance in CrimeGame exposed a missing provider boundary: the shared website index included `website/.gitignore`, which the migrated project's P4IGNORE correctly rejects. Failure occurred in transaction preflight; the project marker remained 1.4.0 and no files were opened.
+
+- [x] Reproduce with an isolated P4 fixture that ignores Git-only files.
+- [x] Add explicit provider website exclusions, retaining Git packaging and preserving existing project copies during managed updates.
+- [x] Expand the default P4 managed block with generated IDE/build/package, cache, log/temp, editor-local and DCC recovery patterns; retain authored asset/build-resource/library exceptions.
+- [x] Reproduce and fix inherited WhatIf preventing the disposable installer planner from building its runtime.
+- [x] Reproduce Git deduplication removing duplicate project P4 rules; give `.p4ignore` a block-only update path that preserves surrounding rule order and text.
+- [x] Validate provider ignore/preview cases, packaging, Git installer and complete P4 install/upgrade/team workflows.
+- [x] Confirm CrimeGame dry run passes without modifying project files or pending actions; leave the actual install to the user's acceptance pass.
+
+Policy at this milestone: existing `.p4ignore` content outside the Perforce managed markers remains untouched, including the historical Git-derived block. The Nov 29 follow-up corrects known migrated template comments at the user's request, preserving the rules and their order. Do not mechanically replace the project's policy or bypass ignored-file validation.
+
+Validation: `Tests/Run-UEToolSuiteTests.ps1 -Name perforce-providers -FailFast` passed including effective ignore/addability and no-write WhatIf checks; `-Name packaging-contracts` passed 609 assertions; `-Name installer` passed 230 assertions. The user's CrimeGame install arguments with `-WhatIf` passed; `.p4ignore` and the 1.4.0 marker hashes stayed unchanged and `p4 opened` remained empty. PowerShell AST checks and `git diff --check` passed. `-Name perforce` passed in 256.7 seconds, including preserved project ignore text, no newly installed Git-only website file, preservation of an existing tracked Git-only file, upgrades and second-user/client initialization.
+
+## Git and Perforce project support (2026-11-16)
+
+Status: provider implementation and automated validation complete; awaiting user acceptance. Live Unreal, GUI/browser acceptance and team deployment remain manual gates. See the linked plan's implementation record for commands, results and limits.
+
+The [Perforce support plan](Perforce-Support-Plan.md) records the initial source inventory, feature disposition, shared/provider boundaries, tracked-file transaction requirements, phased delivery, validation gates, and proposed policies for review.
+
+- [x] Inspect repository instructions, architecture/command docs, and initial Git integration points.
+- [x] Draft feature mapping and phased execution plan.
+- [x] Review scope: exclude Perforce ports of Git hooks and their sync/build automation.
+- [x] Settle configuration, changelist, and distribution policies.
+- [x] Complete phase 0 inventory and focused regression design before production edits.
+- [x] Reproduce nested non-Git discovery failure before production changes.
+- [x] Share local discovery across CLI, aliases, global launcher, AI, docs, and Unreal context; add installed-runtime and Git-worktree regression cases.
+- [x] Implement phases 1–4: providers, transactional writes, install/init, docs/settings/regeneration, operator commands and packaging.
+- [x] Finish automated regression gates and record results.
+- [ ] User acceptance in a real Unreal project, docs browser and second developer environment.
+
 ## Multiplayer launcher 1.3.0 release (2026-10-17)
 
 Goal: publish the validated LAN and window-role launcher updates with a matching installer version.

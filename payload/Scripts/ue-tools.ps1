@@ -1,4 +1,4 @@
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
   [string]$RepoRoot,
 
@@ -15,6 +15,13 @@ function Write-UEToolSuiteEntrypointError {
 
 if ($MyInvocation.InvocationName -ne '.') {
   try {
+    # Aliases invoke this script in the existing shell. Refresh this shared
+    # dependency too, so an installed update cannot leave old provider code
+    # active beneath freshly imported domain modules. Preserve active planners.
+    $providerPath = Join-Path $PSScriptRoot 'UETools/UEToolSuite.SourceControl.psm1'
+    $stageProbe = Get-Command Test-UEToolSuiteSourceControlStaging -CommandType Function -ErrorAction SilentlyContinue
+    $providerStaging = $stageProbe -and (Test-UEToolSuiteSourceControlStaging)
+    Import-Module -Name $providerPath -Global -Force:(-not $providerStaging) -DisableNameChecking
     $modulesToImport = @(
       "UEToolSuite.Core.psm1",
       "UEToolSuite.Settings.psm1",

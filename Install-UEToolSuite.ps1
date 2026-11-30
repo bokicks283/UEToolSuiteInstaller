@@ -3,6 +3,8 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
   [Parameter(Mandatory)][string]$TargetRepoRoot,
+  [ValidateSet('Auto','Git','Perforce')][string]$SourceControlProvider = 'Auto',
+  [switch]$SourceControlStage,
   [string]$PayloadRoot,
   [string]$TargetUProjectPath,
   [ValidateSet("MergeExisting", "PreserveExisting", "ReplaceExisting")][string]$WebsiteInstallMode = "MergeExisting",
@@ -213,6 +215,7 @@ function Read-UEToolSuitePayloadManifest {
 
   return [pscustomobject]@{
     ManifestPath = $manifestPath
+    SourceControlProviders = $manifest.sourceControlProviders
     PayloadVersion = [string]$manifest.payloadVersion
     BootstrapRepositoryUrl = $bootstrapRepositoryUrl
     DocsManagedFileIndexPath = [string]$manifest.docsManagedFileIndexPath
@@ -1797,10 +1800,12 @@ function Invoke-ManagedWebsiteUpdate {
     [Parameter(Mandatory)]$PayloadManifest,
     [Parameter(Mandatory)][string]$InstallStamp,
     [Parameter(Mandatory)][string]$RequestedMode,
-    [Parameter(Mandatory)][hashtable]$OverrideMap
+    [Parameter(Mandatory)][hashtable]$OverrideMap,
+    [ValidateSet('Git','Perforce')][string]$SourceControlProvider = 'Git'
   )
 
   $index = Read-WebsiteManagedFileIndex -PayloadRoot $PayloadRoot -PayloadManifest $PayloadManifest
+  $excludedPaths = @($PayloadManifest.SourceControlProviders.$SourceControlProvider.excludedWebsiteItems)
   $websiteRoot = Join-Path $TargetRoot "website"
   $report = @{
     InstallMode = $RequestedMode
@@ -1842,6 +1847,7 @@ function Invoke-ManagedWebsiteUpdate {
 
   foreach ($file in @($index.Files)) {
     $relativePath = [string]$file.relativePath
+    if ($relativePath -in $excludedPaths) { continue }
     $category = [string]$file.category
     $sourcePath = Join-Path $PayloadRoot ($relativePath -replace "/", "\")
     $targetPath = Join-Path $TargetRoot ($relativePath -replace "/", "\")
@@ -1932,6 +1938,9 @@ function Invoke-ManagedWebsiteUpdate {
   }
 
   foreach ($relativePath in @($ledger.EntriesByPath.Keys | Sort-Object)) {
+    # Provider exclusions are not obsolete files: leave existing project copies
+    # untouched and stop claiming ownership of them in this provider's ledger.
+    if ($relativePath -in $excludedPaths) { continue }
     if ($nextEntries.ContainsKey($relativePath)) {
       continue
     }
@@ -2271,6 +2280,12 @@ function Get-ManagedTextBlockMarkers {
   param([Parameter(Mandatory)][string]$RelativePath)
 
   switch ($RelativePath) {
+    ".p4ignore" {
+      return [pscustomobject]@{
+        Start = "# >>> ue tool suite perforce ignore >>>"
+        End = "# <<< ue tool suite perforce ignore <<<"
+      }
+    }
     ".gitattributes" {
       return [pscustomobject]@{
         Start = "# >>> ue tool suite git attributes >>>"
@@ -2485,6 +2500,41 @@ function Update-ManagedTextFile {
   }
 
   $targetText = Get-Content -LiteralPath $destination -Raw
+  if ($RelativePath -eq '.p4ignore') {
+    $originalTargetText = $targetText
+    # Correct known Git-template boilerplate copied during a P4 migration.
+    # Only exact comment lines change; keep every project rule and its order.
+    $commentLabels = @{
+      '# >>> ue tool suite git ignore >>>' = '# >>> ue tool suite perforce legacy ignore >>>'
+      '# <<< ue tool suite git ignore <<<' = '# <<< ue tool suite perforce legacy ignore <<<'
+      '# Unreal Engine GitIgnore' = '# Unreal Engine Perforce Ignore'
+      '# Git LFS files (Handled by .gitattributes)' = '# Unreal assets (Perforce file types)'
+      '# NOTE: Do NOT add *.uasset or *.umap here - put that in .gitattributes instead.' = '# Keep *.uasset and *.umap addable; configure their Perforce file types separately.'
+      '# Perforce migration: Git metadata and local P4 connection settings' = '# Perforce exclusions for legacy version-control metadata and local connection settings'
+      '# Nested website/.gitignore rules (website/.gitignore is Git-only)' = '# Perforce exclusions for website-local environment files and logs'
+    }
+    foreach ($label in $commentLabels.Keys) {
+      $targetText = [regex]::Replace($targetText, '(?m)^' + [regex]::Escape($label) + '(?=\r?$)', [string]$commentLabels[$label])
+    }
+    # P4 rule order and project-owned duplicates can affect later negations.
+    # Replace only our marked block; do not run Git's legacy/dedup cleanup.
+    $newline = if ($targetText.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $block = $payloadDefinition.BlockText.Replace("`n", $newline)
+    $pattern = '(?ms)^' + [regex]::Escape($markers.Start) + '\r?\n.*?^' + [regex]::Escape($markers.End) + '(?:\r?\n|$)'
+    $existingBlock = [regex]::Match($targetText, $pattern)
+    if ($existingBlock.Success) {
+      $updated = $targetText.Substring(0, $existingBlock.Index) + $block + $targetText.Substring($existingBlock.Index + $existingBlock.Length)
+    } else {
+      $separator = if ($targetText.EndsWith("`n")) { $newline } else { $newline + $newline }
+      $updated = $targetText + $separator + $block
+    }
+    if ($updated -ceq $originalTargetText) { return $false }
+    Copy-ToBackup -TargetRoot $TargetRoot -RelativePath $RelativePath -ExistingPath $destination -BackupRoot $BackupRoot
+    if ($PSCmdlet.ShouldProcess($destination, 'Update Perforce managed ignore block')) {
+      Write-Utf8NoBomFile -Path $destination -Content $updated
+    }
+    return $true
+  }
   $normalizedTargetText = ConvertTo-NormalizedLfText -Text $targetText
   $blockPattern = "(?ms)^" + [regex]::Escape($markers.Start) + "\n.*?^" + [regex]::Escape($markers.End) + "\n?"
   $match = [regex]::Match($normalizedTargetText, $blockPattern)
@@ -2757,7 +2807,7 @@ function Install-GlobalCliRuntime {
     foreach ($item in $RuntimeItems) {
       Copy-GlobalCliRuntimeItem -PayloadRoot $PayloadRoot -StagingRoot $stagingRoot -RelativePath $item
     }
-    foreach ($required in @("Scripts\ue-tools.ps1", "Scripts\UETools\UEToolSuite.Core.psm1", "Scripts\UETools\DocsEditorApiHost.ps1")) {
+    foreach ($required in @("Scripts\ue-tools.ps1", "Scripts\UETools\UEToolSuite.Core.psm1", "Scripts\UETools\UEToolSuite.SourceControl.psm1", "Scripts\Unreal\ProjectDiscovery.ps1", "Scripts\UETools\DocsEditorApiHost.ps1")) {
       if (-not (Test-Path -LiteralPath (Join-Path $stagingRoot $required) -PathType Leaf)) {
         throw "Staged global CLI runtime is incomplete; missing $required"
       }
@@ -2775,19 +2825,18 @@ function Install-GlobalCliRuntime {
 
     $binRoot = Join-Path $GlobalRoot "bin"
     New-Item -ItemType Directory -Force -Path $binRoot | Out-Null
+    $discoverySource = Get-Content -LiteralPath (Join-Path $PayloadRoot 'Scripts/Unreal/ProjectDiscovery.ps1') -Raw
     $launcherContent = @'
 [CmdletBinding(PositionalBinding = $false)]
 param(
   [string]$RepoRoot,
   [Parameter(ValueFromRemainingArguments = $true)][string[]]$CommandArgs
 )
+__UE_PROJECT_DISCOVERY__
 $ErrorActionPreference = "Stop"
 try {
   $globalRoot = Split-Path -Path $PSScriptRoot -Parent
-  $resolvedRepoRoot = $RepoRoot
-  if ([string]::IsNullOrWhiteSpace($resolvedRepoRoot)) {
-    $resolvedRepoRoot = [string]((& git rev-parse --show-toplevel 2>$null) | Select-Object -First 1)
-  }
+  $resolvedRepoRoot = Resolve-UEToolSuiteProjectRoot -ExplicitRepoRoot $RepoRoot -InvocationName "ue-tools"
   if (-not [string]::IsNullOrWhiteSpace($resolvedRepoRoot)) {
     $resolvedRepoRoot = [IO.Path]::GetFullPath($resolvedRepoRoot.Trim())
     $projectMarker = Join-Path $resolvedRepoRoot ".ue-tools\global-cli.json"
@@ -2816,7 +2865,7 @@ catch {
   exit 1
 }
 '@
-    Write-Utf8NoBomFile -Path (Join-Path $binRoot "ue-tools.ps1") -Content $launcherContent
+    Write-Utf8NoBomFile -Path (Join-Path $binRoot "ue-tools.ps1") -Content ($launcherContent.Replace("__UE_PROJECT_DISCOVERY__", $discoverySource))
     Write-Utf8NoBomFile -Path (Join-Path $binRoot "ue-tools.cmd") -Content "@echo off`r`npwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File `"%~dp0ue-tools.ps1`" %*`r`nexit /b %ERRORLEVEL%`r`n"
 
     $descriptor = [ordered]@{
@@ -3036,6 +3085,60 @@ $resolvedTargetRoot = Resolve-ExistingDirectory -Path $TargetRepoRoot -Name "Tar
 $targetUProject = Resolve-TargetUProjectPath -RepoRoot $resolvedTargetRoot -UProjectPath $TargetUProjectPath
 Test-TargetLooksLikeUE5Project -UProjectPath $targetUProject
 
+Import-Module (Join-Path $resolvedPayloadRoot 'Scripts/UETools/UEToolSuite.SourceControl.psm1') -DisableNameChecking
+if($SourceControlStage -and (-not(Test-UEToolSuiteSourceControlStaging) -or (Get-UEToolSuiteOriginalPath $resolvedTargetRoot) -eq $resolvedTargetRoot)){
+  throw 'SourceControlStage is internal and requires an active disposable planning tree.'
+}
+$providerContext = Get-UEToolSuiteSourceControlContext -RepoRoot $resolvedTargetRoot -Provider $SourceControlProvider
+$selectedProvider = if($providerContext.Provider -eq 'None'){'Git'}else{$providerContext.Provider}
+Info "Source control: $selectedProvider"
+
+if ($selectedProvider -eq 'Perforce' -and -not $SourceControlStage) {
+  $providerContext = Get-UEToolSuiteSourceControlContext -RepoRoot $resolvedTargetRoot -Provider Perforce -Online
+  [void](Get-UEToolSuiteP4PathState $resolvedTargetRoot ([IO.Path]::GetRelativePath($resolvedTargetRoot,$targetUProject)))
+  $installContract = Read-UEToolSuitePayloadManifest -PayloadRoot $resolvedPayloadRoot
+  $actualGlobalRoot = Resolve-GlobalCliInstallRoot -RequestedRoot $GlobalCliRoot
+  $innerArguments = @{}
+  foreach($key in $PSBoundParameters.Keys){if($key -notin @('RunInit','WhatIf','Confirm','SourceControlStage')){$innerArguments[$key]=$PSBoundParameters[$key]}}
+  $innerArguments.SourceControlProvider='Perforce'
+  $innerArguments.SourceControlStage=$true
+  # The disposable planner must run normally even when the outer installer is
+  # a preview. Only the resulting real-project transaction receives WhatIf.
+  $innerArguments.WhatIf=$false
+  $innerArguments.PayloadRoot=$resolvedPayloadRoot
+  $scope=@('Scripts','Docs','website','.ue-tools','.ue-tools-installer-backups','.ue-tools-installer-updates','.p4ignore')
+  $scope+=@(Get-ChildItem -LiteralPath $resolvedTargetRoot -File | Where-Object {$_.Extension -in @('.uproject','.code-workspace') -or $_.Name -eq '.ignore'} | ForEach-Object {$_.Name})
+  $installerPath=$PSCommandPath
+  $preview=$WhatIfPreference
+  $runtimeInstalled=[pscustomobject]@{Value=$false}
+  Invoke-UEToolSuiteStagedMutation -RepoRoot $resolvedTargetRoot -RelativePaths $scope -Provider Perforce -DryRun:$preview -Action {
+    param($stageRoot)
+    $innerArguments.TargetRepoRoot=$stageRoot
+    $innerArguments.TargetUProjectPath=Join-Path $stageRoot ([IO.Path]::GetRelativePath($resolvedTargetRoot,$targetUProject))
+    $innerArguments.GlobalCliRoot=Join-Path (Split-Path -Parent $stageRoot) 'planning-runtime'
+    & $installerPath @innerArguments
+  } -BeforeApply {
+    [void](Install-GlobalCliRuntime -PayloadRoot $resolvedPayloadRoot -GlobalRoot $actualGlobalRoot -PayloadVersion $installContract.PayloadVersion -RuntimeItems $installContract.ManagedGlobalCliItems)
+    $runtimeInstalled.Value=$true
+    if(-not $SkipWebsite -or -not $SkipDocs){[void](Stop-InstalledDocsRuntimeIfPresent -PayloadRoot $resolvedPayloadRoot -TargetRoot $resolvedTargetRoot)}
+  }
+  if(-not $preview){
+    if(-not $runtimeInstalled.Value){
+      if(-not $SkipWebsite -or -not $SkipDocs){[void](Stop-InstalledDocsRuntimeIfPresent -PayloadRoot $resolvedPayloadRoot -TargetRoot $resolvedTargetRoot)}
+      [void](Install-GlobalCliRuntime -PayloadRoot $resolvedPayloadRoot -GlobalRoot $actualGlobalRoot -PayloadVersion $installContract.PayloadVersion -RuntimeItems $installContract.ManagedGlobalCliItems)
+    }
+    if(-not $SkipArtSourceTools){foreach($relative in @('ArtSource/_Template/Source','ArtSource/_Template/Textures','ArtSource/_Template/Exports')){[void][IO.Directory]::CreateDirectory((Resolve-UEToolSuiteContainedPath $resolvedTargetRoot $relative))}}
+    if($RunInit){
+      $initArguments=@('-NoLogo','-NoProfile','-File',(Join-Path $actualGlobalRoot "versions/$($installContract.PayloadVersion)/Scripts/ue-tools.ps1"),'-RepoRoot',$resolvedTargetRoot,'init','-UProjectPath',$targetUProject,'-SourceControlProvider','Perforce')
+      foreach($flag in @('SkipShellAliases','SkipLfsPull','SkipOptionalToolSetup','SkipArtSourceTools','SkipDocsSetup','SkipDocsSectionMigration','SkipDocsNpmInstall','ForceDocsNpmInstall','SkipDocsBridgeInstall','SkipUnrealSync','NoBuild','NoRegen')){if(Get-Variable -Name $flag -ValueOnly){$initArguments+='-'+$flag}}
+      if($InitNonInteractive){$initArguments+='-NonInteractive'}
+      $previousGlobalRoot=$env:UE_TOOLS_GLOBAL_CLI_ROOT
+      try{$env:UE_TOOLS_GLOBAL_CLI_ROOT=$actualGlobalRoot;& pwsh @initArguments;if($LASTEXITCODE -ne 0){throw 'Perforce project installation completed, but init failed. Fix the reported prerequisite and rerun ue init.'}}finally{$env:UE_TOOLS_GLOBAL_CLI_ROOT=$previousGlobalRoot}
+    }
+  }
+  return
+}
+
 $installStamp = (Get-Date).ToString("yyyyMMdd-HHmmss")
 $backupRoot = Join-Path $resolvedTargetRoot (".ue-tools-installer-backups\" + $installStamp)
 
@@ -3046,6 +3149,12 @@ if (-not $NoBackup) { Info "Backup root for replaced paths: $backupRoot" }
  
 $payloadManifest = Read-UEToolSuitePayloadManifest -PayloadRoot $resolvedPayloadRoot
 Info "Payload manifest: $($payloadManifest.ManifestPath)"
+$providerContract=$payloadManifest.SourceControlProviders.$selectedProvider
+if($selectedProvider -eq 'Perforce' -and -not $providerContract){throw 'Payload manifest has no Perforce provider contract.'}
+if($providerContract){$payloadManifest.ManagedTextItems=@($providerContract.managedTextItems)}
+$portableProvider=@{schemaVersion=1;provider=$selectedProvider}|ConvertTo-Json
+Write-Utf8NoBomFile -Path (Join-Path $resolvedTargetRoot '.ue-tools/source-control.json') -Content ($portableProvider+"`n")
+
 
 $resolvedGlobalCliRoot = Resolve-GlobalCliInstallRoot -RequestedRoot $GlobalCliRoot
 Info "Global CLI root: $resolvedGlobalCliRoot"
@@ -3093,7 +3202,7 @@ if (-not $SkipWebsite) {
 }
 
 $docsRuntimeStopResult = $null
-if ((-not $SkipWebsite) -or (-not $SkipDocs)) {
+if (-not $SourceControlStage -and ((-not $SkipWebsite) -or (-not $SkipDocs))) {
   $docsRuntimeStopResult = Stop-InstalledDocsRuntimeIfPresent -PayloadRoot $resolvedPayloadRoot -TargetRoot $resolvedTargetRoot
   if ($docsRuntimeStopResult.Status -eq "stopped") {
     Info "Stopped existing docs runtime before updating managed docs payload files."
@@ -3102,6 +3211,11 @@ if ((-not $SkipWebsite) -or (-not $SkipDocs)) {
 
 $managedItems = New-Object System.Collections.Generic.List[string]
 $managedBaseItems = $payloadManifest.ManagedProjectBaseItems
+if($providerContract){
+  $providerPaths=@($payloadManifest.SourceControlProviders.Git.projectItems)+@($payloadManifest.SourceControlProviders.Perforce.projectItems)
+  $managedBaseItems=@($managedBaseItems|Where-Object {$_ -notin $providerPaths})+@($providerContract.projectItems)
+}
+
 if (@($managedBaseItems).Count -eq 0) {
   throw "Payload manifest requires managedItems.projectBase for a global CLI install."
 }
@@ -3166,6 +3280,7 @@ if (-not $SkipWebsite -and $resolvedWebsiteInstallMode -ne "preserve_existing") 
     -PayloadManifest $payloadManifest `
     -InstallStamp $installStamp `
     -RequestedMode $resolvedWebsiteInstallMode `
+    -SourceControlProvider $selectedProvider `
     -OverrideMap $websiteOverrideMap
   if ($websiteUpdateResult.ReportPath) {
     Info "Website merge report: $($websiteUpdateResult.ReportPath)"

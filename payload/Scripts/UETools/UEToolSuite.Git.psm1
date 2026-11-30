@@ -1,3 +1,5 @@
+Import-Module (Join-Path $PSScriptRoot 'UEToolSuite.SourceControl.psm1') -Global -DisableNameChecking
+
 function Get-UEToolSuiteGitConflictsHelpLines {
   [CmdletBinding()]
   param()
@@ -765,6 +767,9 @@ function Invoke-UEToolSuiteGitCommand {
     [AllowNull()][string[]]$CommandArguments = @()
   )
 
+  if ((Get-UEToolSuiteSourceControlContext -RepoRoot $RepoRoot).Provider -ne 'Git') {
+    throw 'The git conflict helpers are available only in Git-backed projects. Use Perforce tools to resolve Perforce changes.'
+  }
   [void](Import-UEToolSuiteGitConflictHelpers -RepoRoot $RepoRoot)
 
   [string[]]$effectiveArgs = if ($null -eq $CommandArguments -or @($CommandArguments).Count -eq 0) {

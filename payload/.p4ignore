@@ -1,0 +1,112 @@
+# >>> ue tool suite perforce ignore >>>
+# Authored Docs, website sources and portable Team settings remain addable.
+# This managed block supplements existing project rules; it does not replace them.
+# P4IGNORE syntax: ** crosses directories; * matches within a path component.
+# Use ** here, not the depot/stream wildcard ... . See the P4IGNORE CLI reference.
+
+# Version-control metadata and machine-local connections
+.git/
+.gitignore
+.gitattributes
+.p4config
+p4config.txt
+
+# Suite private settings, ledgers, recovery data and update candidates
+.ue-tools/local/
+.ue-tools/state/
+.ue-tools-installer-backups/
+.ue-tools-installer-updates/
+.ai-local/
+.vscode-local/
+
+# Website dependencies, generated output, runtime descriptors and local secrets
+website/node_modules/
+website/.docusaurus/
+website/build/
+website/build-debug/
+website/.cache/
+website/.cache-loader/
+website/static/ue-tools/editor-runtime.json
+website/.env.local
+website/.env.development.local
+website/.env.test.local
+website/.env.production.local
+
+# Unreal generated directories, including nested plugins
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+DerivedDataCacheBoot/
+FileOpenOrder/
+node_modules/
+*Results/
+Build/Receipts/
+Build/Windows/FileOpenOrder/
+
+# Generated project files and IDE caches (shared VS Code JSON stays addable)
+.vs/
+.idea/
+*.VC.db
+*.VC.opendb
+*.suo
+*.user
+*.sln
+*.slnx
+*.xcodeproj/
+*.xcworkspace/
+*.opensdf
+*.sdf
+*.userprefs
+*.ipch
+*.iml
+CMakeLists.txt.user*
+*.code-workspace
+.ignore
+.vscode/compileCommands*.json
+.vscode/*.rsp
+.vscode/c_cpp_properties.json
+
+# Compiled/debug and packaged output; do not blanket-ignore authored Build/,
+# plugin libraries, executables, textures or Unreal asset files.
+*.obj
+*.o
+*.pch
+*.gch
+*.pdb
+*.dmp
+*.target
+*.modules
+*.pak
+*.ucas
+*.utoc
+
+# Editor-local preferences, autosaves and DCC recovery files
+Config/DefaultEditorPerProjectUserSettings.ini
+Config/DefaultEditorUserSettings.ini
+Autosaves/
+Backup/
+ArtSource/*.blend1
+ArtSource/**/*.blend1
+ArtSource/*.blend2
+ArtSource/**/*.blend2
+ArtSource/*_autosave.*
+ArtSource/**/*_autosave.*
+ArtSource/~$*
+ArtSource/**/~$*
+
+# Logs, temporary files and operating-system metadata
+*.log
+*.log.*
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+Thumbs.db
+ehthumbs.db
+desktop.ini
+.DS_Store
+.AppleDouble
+.LSOverride
+# <<< ue tool suite perforce ignore <<<

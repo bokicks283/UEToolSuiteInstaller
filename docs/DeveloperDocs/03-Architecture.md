@@ -29,6 +29,20 @@ Explanation:
 - After installation, the project-local command surface is `Scripts/ue-tools.ps1` plus nested modules.
 - The docs site and docs API are coupled but still split into frontend and PowerShell transport layers.
 
+## Project discovery
+
+`payload/Scripts/Unreal/ProjectDiscovery.ps1` is the shared, standalone root resolver. Explicit `-RepoRoot` selects an existing directory. Otherwise it walks upward from the current directory and selects the nearest directory containing one `.uproject`, an installed `.ue-tools/global-cli.json` marker, or a `.git` directory/worktree file. Multiple `.uproject` files require explicit selection. Discovery does not invoke Git or Perforce, contact a server, or modify disk.
+
+Core CLI, AI, docs, and Unreal context use that resolver. Generated aliases and the stable global launcher embed the same source so they can discover a project before its pinned runtime is loaded. The stable launcher continues to prefer the project's shim and version marker over the active global runtime.
+
+## Source-control providers
+
+`UEToolSuite.SourceControl.psm1` selects Git, Perforce or no provider independently of discovery. Portable `.ue-tools/source-control.json` stores only the provider; existing local P4 configuration supplies connection, user and client identity. Read-only shared commands remain available offline. Perforce mutations require a mapped, authenticated client.
+
+Installer, docs authoring, settings adoption and Unreal generation plan their writes in a disposable scoped tree. The provider transaction rechecks the read set, prepares only changed tracked files, applies exact bytes, verifies pending actions and preserves existing changelist membership. New authored files use a dedicated numbered pending changelist unless the user selects one. Recovery journals and byte backups remain private when rollback cannot safely finish. User settings profiles use a restricted external path namespace in the same transaction.
+
+Git hooks remain Git-only. Perforce users sync or switch streams externally and invoke regeneration/settings explicitly; the suite never submits or performs workspace-wide reconciliation. Suite acquisition still uses Git/GitHub independently of the target project's provider. See [the implementation plan](../Perforce-Support-Plan.md) and [the installed Perforce guide](../../payload/Docs/WorkflowStandards/CLI/Perforce.md) for policy and acceptance coverage.
+
 ## Source repository to installed-project deployment
 
 ```mermaid

@@ -1,3 +1,6 @@
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'Unreal/ProjectDiscovery.ps1')
+Import-Module (Join-Path $PSScriptRoot 'UEToolSuite.SourceControl.psm1') -Global -DisableNameChecking
+
 function Write-UEToolSuiteUtf8NoBomFile {
   [CmdletBinding()]
   param(
@@ -6,6 +9,7 @@ function Write-UEToolSuiteUtf8NoBomFile {
     [switch]$EnsureParentDirectory
   )
 
+  Assert-UEToolSuiteStagedWritePath $Path
   if ($EnsureParentDirectory) {
     $directory = Split-Path -Parent $Path
     if ($directory -and -not (Test-Path -LiteralPath $directory -PathType Container)) {
@@ -24,21 +28,7 @@ function Resolve-UEToolSuiteRepoRoot {
     [string]$InvocationName = "Command"
   )
 
-  if (-not [string]::IsNullOrWhiteSpace($ExplicitRepoRoot)) {
-    $candidate = [System.IO.Path]::GetFullPath($ExplicitRepoRoot)
-    if (-not (Test-Path -LiteralPath $candidate -PathType Container)) {
-      throw "RepoRoot does not exist or is not a directory: $candidate"
-    }
-
-    return (Resolve-Path -LiteralPath $candidate).Path
-  }
-
-  $repoRoot = ((git rev-parse --show-toplevel 2>$null) | Select-Object -First 1)
-  if ([string]::IsNullOrWhiteSpace($repoRoot)) {
-    throw "$InvocationName must be run from inside a git repository or passed -RepoRoot."
-  }
-
-  return $repoRoot.Trim()
+  return (Resolve-UEToolSuiteProjectRoot -ExplicitRepoRoot $ExplicitRepoRoot -InvocationName $InvocationName)
 }
 
 function Resolve-UEToolSuiteRepoPath {

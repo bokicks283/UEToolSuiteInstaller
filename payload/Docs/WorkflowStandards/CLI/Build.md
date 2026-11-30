@@ -20,6 +20,8 @@ ue-tools build [options]
 
 Manual dispatcher invocation forces evaluation of the requested workflow. Git hooks use the same runtime with revision metadata and run only the actions selected by changed-file triggers.
 
+Perforce projects use explicit commands after a sync or stream switch; no hook-equivalent automation is installed. Project-file generation is staged before tracked files are checked out and updated. Cleanup/build refuses depot-tracked generated output directories. See [Perforce projects](./Perforce.md) for details.
+
 ## Workflow phases
 
 1. Resolve the repository, `.uproject`, workspace, Engine, platform, and configuration.

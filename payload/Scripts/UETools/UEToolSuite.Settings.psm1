@@ -1,4 +1,5 @@
 $script:UEToolSuiteWorkspaceSettingsSchemaVersion = 1
+Import-Module (Join-Path $PSScriptRoot 'UEToolSuite.SourceControl.psm1') -Global -DisableNameChecking
 $script:UEToolSuiteWorkspaceProjectContextHelper = Join-Path (Split-Path -Parent $PSScriptRoot) 'Unreal\ProjectContext.ps1'
 if (-not (Test-Path -LiteralPath $script:UEToolSuiteWorkspaceProjectContextHelper -PathType Leaf)) {
   throw "Project context helper not found: $script:UEToolSuiteWorkspaceProjectContextHelper"
@@ -75,7 +76,19 @@ function ConvertTo-UEToolSuiteCanonicalJson {
   [CmdletBinding()]
   param([AllowNull()]$Value)
   if ($null -eq $Value) { return 'null' }
-  return ($Value | ConvertTo-Json -Depth 100 -Compress)
+  if ($Value -is [System.Collections.IDictionary]) {
+    [string[]]$keys = @($Value.Keys)
+    [Array]::Sort($keys, [StringComparer]::Ordinal)
+    $members = foreach ($key in $keys) {
+      (ConvertTo-Json -InputObject $key -Compress) + ':' + (ConvertTo-UEToolSuiteCanonicalJson $Value[$key])
+    }
+    return '{' + ($members -join ',') + '}'
+  }
+  if ($Value -is [System.Collections.IList]) {
+    $items = foreach ($item in $Value) { ConvertTo-UEToolSuiteCanonicalJson $item }
+    return '[' + ($items -join ',') + ']'
+  }
+  return (ConvertTo-Json -InputObject $Value -Depth 100 -Compress)
 }
 
 function Test-UEToolSuiteWorkspaceValueEqual {
@@ -161,7 +174,7 @@ function Get-UEToolSuiteWorkspaceStoragePaths {
   $localAppData = [string]$env:LOCALAPPDATA
   if ([string]::IsNullOrWhiteSpace($localAppData)) { $localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData) }
   if ([string]::IsNullOrWhiteSpace($localAppData)) { throw 'LOCALAPPDATA could not be resolved.' }
-  $workspaceIdentity = ([System.IO.Path]::GetFullPath($WorkspacePath)).ToLowerInvariant()
+  $workspaceIdentity = (Get-UEToolSuiteOriginalPath ([System.IO.Path]::GetFullPath($WorkspacePath))).ToLowerInvariant()
   $sha = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($workspaceIdentity))
   $workspaceId = ([Convert]::ToHexString($sha)).ToLowerInvariant().Substring(0, 24)
   return [pscustomobject]@{
@@ -447,24 +460,50 @@ function ConvertTo-UEToolSuiteWorkspaceFileText { param($Value,[string]$NewLine=
 function Set-UEToolSuiteGeneratedBuildTaskCommands {
   param([Parameter(Mandatory)][System.Collections.IDictionary]$Workspace,[Parameter(Mandatory)]$Context)
   if (-not $Workspace.Contains('tasks') -or -not ($Workspace.tasks -is [System.Collections.IDictionary])) { return }
-  $scriptPath = Join-Path $Context.RepoRoot 'Scripts\ue-tools.ps1'
+  $projectRoot = Get-UEToolSuiteOriginalPath $Context.RepoRoot
+  $projectPath = Get-UEToolSuiteOriginalPath $Context.Project.UProjectPath
+  $workspacePath = Get-UEToolSuiteOriginalPath $Context.WorkspacePath
+  $scriptPath = Join-Path $projectRoot 'Scripts\ue-tools.ps1'
   if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) { return }
   foreach ($task in @($Workspace.tasks.tasks)) {
     if (-not ($task -is [System.Collections.IDictionary])) { continue }
     if ([string]$task.label -notmatch ' (Build|Rebuild)$' -or [string]$task.command -notmatch '(?i)(^|[\\/])Build\.bat$') { continue }
     $args = @($task.args)
-    if ($args.Count -lt 4 -or [string]$args[1] -ne 'Win64' -or [string]$args[3] -ne $Context.Project.UProjectPath) { continue }
+    if ($args.Count -lt 4 -or [string]$args[1] -ne 'Win64' -or [string]$args[3] -ne $projectPath) { continue }
     $task.command = 'pwsh'
-    $task.args = @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',$scriptPath,'build','-NoRegen','-NonInteractive','-Target',[string]$args[0],'-Platform',[string]$args[1],'-Config',[string]$args[2],'-UProjectPath',[string]$args[3],'-WorkspacePath',$Context.WorkspacePath)
+    $task.args = @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',$scriptPath,'build','-NoRegen','-NonInteractive','-Target',[string]$args[0],'-Platform',[string]$args[1],'-Config',[string]$args[2],'-UProjectPath',[string]$args[3],'-WorkspacePath',$workspacePath)
     $task.type = 'process'
     if (-not ($task.options -is [System.Collections.IDictionary])) { $task.options = [ordered]@{} }
-    $task.options.cwd = $Context.RepoRoot
+    $task.options.cwd = $projectRoot
   }
 }
 
 function Invoke-UEToolSuiteAtomicTextTransaction {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][System.Collections.IDictionary]$Writes)
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Writes, [string]$RepoRoot, [switch]$SourceControlPrepared)
+  if(Test-UEToolSuiteSourceControlStaging){
+    $stageWrites=[ordered]@{}
+    foreach($path in $Writes.Keys){
+      if((Get-UEToolSuiteOriginalPath ([IO.Path]::GetFullPath($path))) -eq [IO.Path]::GetFullPath($path)){
+        Register-UEToolSuiteStagedUserWrite -Path $path -Bytes ([Text.Encoding]::UTF8.GetBytes([string]$Writes[$path]))
+      }else{$stageWrites[$path]=$Writes[$path]}
+    }
+    $Writes=$stageWrites
+    if(-not $Writes.Count){return}
+  }
+  if (-not $SourceControlPrepared -and $RepoRoot -and (Get-UEToolSuiteSourceControlContext $RepoRoot).Provider -eq 'Perforce' -and -not (Test-UEToolSuiteSourceControlStaging)) {
+    $projectWrites = @(); $externalWrites = [ordered]@{}
+    $rootPrefix = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
+    foreach ($path in $Writes.Keys) {
+      if ([IO.Path]::GetFullPath($path).StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)) {
+        $projectWrites += [pscustomobject]@{Path=[IO.Path]::GetRelativePath($RepoRoot,$path).Replace('\','/');Bytes=[Text.Encoding]::UTF8.GetBytes([string]$Writes[$path]);ExpectedHash=(Get-UEToolSuiteFileHash $path)}
+      } else { $externalWrites[$path] = $Writes[$path] }
+    }
+    if ($projectWrites.Count) {
+      Invoke-UEToolSuiteFileTransaction -RepoRoot $RepoRoot -Changes $projectWrites -AfterApply { if($externalWrites.Count){Invoke-UEToolSuiteAtomicTextTransaction -Writes $externalWrites -SourceControlPrepared} }
+    } elseif ($externalWrites.Count) { Invoke-UEToolSuiteAtomicTextTransaction -Writes $externalWrites -SourceControlPrepared }
+    return
+  }
   $staged=@();$original=@{}
   try{
     foreach($path in $Writes.Keys){$parent=Split-Path -Parent $path;if(-not(Test-Path -LiteralPath $parent -PathType Container)){New-Item -ItemType Directory -Force -Path $parent|Out-Null};$original[$path]=if(Test-Path -LiteralPath $path -PathType Leaf){[System.IO.File]::ReadAllBytes($path)}else{$null};$tmp=Join-Path $parent ('.'+[IO.Path]::GetFileName($path)+'.uetools-'+[guid]::NewGuid().ToString('N')+'.tmp');[IO.File]::WriteAllText($tmp,[string]$Writes[$path],[Text.UTF8Encoding]::new($false));$staged+=@($path,$tmp)}
@@ -489,7 +528,7 @@ function Get-UEToolSuiteWorkspaceState {
     throw "Stale workspace provenance ledger '$($Context.Paths.State)': workspaceId does not match '$($Context.WorkspacePath)'. Move the stale file aside, then run 'ue settings adopt'."
   }
   if ([string]::IsNullOrWhiteSpace([string]$state.workspacePath) -or
-      -not [string]::Equals([string]$state.workspacePath, [string]$Context.WorkspacePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+      -not [string]::Equals([string]$state.workspacePath, (Get-UEToolSuiteOriginalPath ([string]$Context.WorkspacePath)), [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "Stale workspace provenance ledger '$($Context.Paths.State)': workspacePath does not match '$($Context.WorkspacePath)'. Move the stale file aside, then run 'ue settings adopt'."
   }
   foreach ($field in @('pristine','effective')) {
@@ -499,7 +538,7 @@ function Get-UEToolSuiteWorkspaceState {
   }
   return $state
 }
-function New-UEToolSuiteWorkspaceState { param($Context,$Pristine,$Effective) return [ordered]@{schemaVersion=1;workspaceId=$Context.Paths.WorkspaceId;workspacePath=$Context.WorkspacePath;profileId=$Context.Paths.ProfileId;updatedUtc=[DateTime]::UtcNow.ToString('o');pristine=Copy-UEToolSuiteWorkspaceValue $Pristine;effective=Copy-UEToolSuiteWorkspaceValue $Effective} }
+function New-UEToolSuiteWorkspaceState { param($Context,$Pristine,$Effective) return [ordered]@{schemaVersion=1;workspaceId=$Context.Paths.WorkspaceId;workspacePath=(Get-UEToolSuiteOriginalPath $Context.WorkspacePath);profileId=$Context.Paths.ProfileId;updatedUtc=[DateTime]::UtcNow.ToString('o');pristine=Copy-UEToolSuiteWorkspaceValue $Pristine;effective=Copy-UEToolSuiteWorkspaceValue $Effective} }
 
 function Write-UEToolSuiteWorkspacePlanSummary {
   param([Parameter(Mandatory)]$Plan,[switch]$DryRun)
@@ -525,11 +564,11 @@ function Invoke-UEToolSuiteWorkspaceSync {
     (Test-UEToolSuiteWorkspaceValueEqual $state.pristine $candidatePristine) -and
     (Test-UEToolSuiteWorkspaceValueEqual $state.effective $plan.Effective) -and
     ([string]$state.profileId -eq $context.Paths.ProfileId) -and
-    ([string]$state.workspacePath -eq $context.WorkspacePath)
+    ([string]$state.workspacePath -eq (Get-UEToolSuiteOriginalPath $context.WorkspacePath))
   )
   $plan | Add-Member -NotePropertyName StateWouldChange -NotePropertyValue (-not $stateMatches)
   $newState=New-UEToolSuiteWorkspaceState $context $candidatePristine $plan.Effective
-  if(-not $DryRun){$newline=if((Get-Content -LiteralPath $context.WorkspacePath -Raw) -match "`r`n"){"`r`n"}else{"`n"};$writes=[ordered]@{};if(-not(Test-UEToolSuiteWorkspaceValueEqual (Read-UEToolSuiteWorkspaceJsonFile $context.WorkspacePath) $plan.Effective)){$writes[$context.WorkspacePath]=ConvertTo-UEToolSuiteWorkspaceFileText $plan.Effective $newline};if(-not$stateMatches){$writes[$context.Paths.State]=ConvertTo-UEToolSuiteWorkspaceFileText $newState "`n"};if($writes.Count-gt0){Invoke-UEToolSuiteAtomicTextTransaction $writes}}
+  if(-not $DryRun){$newline=if((Get-Content -LiteralPath $context.WorkspacePath -Raw) -match "`r`n"){"`r`n"}else{"`n"};$writes=[ordered]@{};if(-not(Test-UEToolSuiteWorkspaceValueEqual (Read-UEToolSuiteWorkspaceJsonFile $context.WorkspacePath) $plan.Effective)){$writes[$context.WorkspacePath]=ConvertTo-UEToolSuiteWorkspaceFileText $plan.Effective $newline};if(-not$stateMatches){$writes[$context.Paths.State]=ConvertTo-UEToolSuiteWorkspaceFileText $newState "`n"};if($writes.Count-gt0){Invoke-UEToolSuiteAtomicTextTransaction $writes -RepoRoot $context.RepoRoot}}
   Write-UEToolSuiteWorkspacePlanSummary $plan -DryRun:$DryRun;return $plan
 }
 
@@ -584,7 +623,7 @@ function Test-UEToolSuiteWorkspaceConfiguration {
 
 function Set-UEToolSuiteWorkspaceCapturedOperations {
   param($Context,[ValidateSet('Team','User','Project')][string]$Scope,[object[]]$Operations,[switch]$DryRun)
-  $layers=Get-UEToolSuiteWorkspaceLayers $Context;$layer=@($layers|Where-Object Scope -eq $Scope)[0];$overlay=$layer.Overlay;$identities=@{};foreach($op in @($Operations)){$identities[(Get-UEToolSuiteWorkspaceOperationIdentity $op)]=$op};$retained=@($overlay.operations|Where-Object{-not$identities.ContainsKey((Get-UEToolSuiteWorkspaceOperationIdentity $_))});$overlay.operations=@($retained+@($Operations));$updatedLayers=@($layers|ForEach-Object{if($_.Scope -eq $Scope){[pscustomobject]@{Scope=$_.Scope;Path=$_.Path;Overlay=$overlay}}else{$_}});Assert-UEToolSuiteWorkspaceLayersValid $updatedLayers;if(-not$DryRun){$writes=[ordered]@{};$writes[$layer.Path]=ConvertTo-UEToolSuiteWorkspaceFileText $overlay "`n";Invoke-UEToolSuiteAtomicTextTransaction $writes};return [pscustomobject]@{Operations=@($Operations);Overlay=$overlay;OverlayPath=$layer.Path;Layers=$updatedLayers}
+  $layers=Get-UEToolSuiteWorkspaceLayers $Context;$layer=@($layers|Where-Object Scope -eq $Scope)[0];$overlay=$layer.Overlay;$identities=@{};foreach($op in @($Operations)){$identities[(Get-UEToolSuiteWorkspaceOperationIdentity $op)]=$op};$retained=@($overlay.operations|Where-Object{-not$identities.ContainsKey((Get-UEToolSuiteWorkspaceOperationIdentity $_))});$overlay.operations=@($retained+@($Operations));$updatedLayers=@($layers|ForEach-Object{if($_.Scope -eq $Scope){[pscustomobject]@{Scope=$_.Scope;Path=$_.Path;Overlay=$overlay}}else{$_}});Assert-UEToolSuiteWorkspaceLayersValid $updatedLayers;if(-not$DryRun){$writes=[ordered]@{};$writes[$layer.Path]=ConvertTo-UEToolSuiteWorkspaceFileText $overlay "`n";Invoke-UEToolSuiteAtomicTextTransaction $writes -RepoRoot $context.RepoRoot};return [pscustomobject]@{Operations=@($Operations);Overlay=$overlay;OverlayPath=$layer.Path;Layers=$updatedLayers}
 }
 
 function Invoke-UEToolSuiteWorkspaceCapture {
@@ -593,7 +632,7 @@ function Invoke-UEToolSuiteWorkspaceCapture {
   if($NonInteractive -and -not$hasExplicitPaths){throw 'settings capture -NonInteractive requires at least one explicit -Path.'};$selectInteractively=-not$hasExplicitPaths
   $context=Resolve-UEToolSuiteWorkspaceSettingsContext $RepoRoot $WorkspacePath;$state=Get-UEToolSuiteWorkspaceState $context;if(-not$state){throw "No workspace provenance ledger exists. Run 'ue settings adopt' first."};$live=Read-UEToolSuiteWorkspaceJsonFile $context.WorkspacePath;$ops=@(Get-UEToolSuiteWorkspaceCaptureOperations -Before $state.effective -After $live -Paths $Path -Context $context);if($ops.Count -eq 0){$selection=if($selectInteractively){'the whole workspace'}else{($Path -join ', ')};Write-Output "No workspace changes were found relative to the last effective state for $selection.";Write-Output "Workspace: $($context.WorkspacePath)";Write-Output "State: $($context.Paths.State)";Write-Output "If a change was expected, save the workspace and run 'ue settings status' to verify drift.";return}
   if($selectInteractively){for($i=0;$i-lt$ops.Count;$i++){$kind=if([string]$ops[$i].op -like 'remove*'){'REMOVAL'}else{if((Get-UEToolSuiteWorkspacePointerResult $state.effective ([string]$ops[$i].path)).Exists){'MODIFICATION'}else{'ADDITION'}};Write-Output "[$($i+1)] $kind $($ops[$i].op) $($ops[$i].path)"};$answer=Read-Host "Select change numbers for $Scope (comma-separated, or 'all')";if($answer.Trim().ToLowerInvariant() -ne 'all'){$selected=@();foreach($token in @($answer-split ',')){$index=0;if([int]::TryParse($token.Trim(),[ref]$index)-and$index-ge1-and$index-le$ops.Count){$selected+=$ops[$index-1]}};$ops=@($selected);if($ops.Count-eq0){throw 'No workspace changes were selected; nothing was written.'}}}
-  foreach($op in $ops){Write-Output "Capture [$Scope]: $($op.op) $($op.path)"};$captured=Set-UEToolSuiteWorkspaceCapturedOperations $context $Scope $ops -DryRun;if(-not$DryRun){$plan=Get-UEToolSuiteWorkspacePlan $state.pristine $state.pristine $captured.Layers $context;if($plan.HasConflicts){throw 'Captured workspace operations conflict with the stored pristine baseline; no files were written.'};$newState=New-UEToolSuiteWorkspaceState $context $state.pristine $plan.Effective;$writes=[ordered]@{};$writes[$captured.OverlayPath]=ConvertTo-UEToolSuiteWorkspaceFileText $captured.Overlay "`n";$writes[$context.WorkspacePath]=ConvertTo-UEToolSuiteWorkspaceFileText $plan.Effective;$writes[$context.Paths.State]=ConvertTo-UEToolSuiteWorkspaceFileText $newState "`n";Invoke-UEToolSuiteAtomicTextTransaction $writes}
+  foreach($op in $ops){Write-Output "Capture [$Scope]: $($op.op) $($op.path)"};$captured=Set-UEToolSuiteWorkspaceCapturedOperations $context $Scope $ops -DryRun;if(-not$DryRun){$plan=Get-UEToolSuiteWorkspacePlan $state.pristine $state.pristine $captured.Layers $context;if($plan.HasConflicts){throw 'Captured workspace operations conflict with the stored pristine baseline; no files were written.'};$newState=New-UEToolSuiteWorkspaceState $context $state.pristine $plan.Effective;$writes=[ordered]@{};$writes[$captured.OverlayPath]=ConvertTo-UEToolSuiteWorkspaceFileText $captured.Overlay "`n";$writes[$context.WorkspacePath]=ConvertTo-UEToolSuiteWorkspaceFileText $plan.Effective;$writes[$context.Paths.State]=ConvertTo-UEToolSuiteWorkspaceFileText $newState "`n";Invoke-UEToolSuiteAtomicTextTransaction $writes -RepoRoot $context.RepoRoot}
 }
 
 function Invoke-UEToolSuiteWorkspaceAdopt {
@@ -602,9 +641,20 @@ function Invoke-UEToolSuiteWorkspaceAdopt {
   if($NonInteractive -and (-not$hasExplicitPaths -or [string]::IsNullOrWhiteSpace($Scope))){throw 'settings adopt -NonInteractive requires explicit -Scope and at least one -Path.'}
   if([string]::IsNullOrWhiteSpace($Scope)){$requestedScope=(Read-Host 'Adoption scope (Team, User, or Project)').Trim();if($requestedScope -notin @('Team','User','Project')){throw "Invalid adoption scope '$requestedScope'."};$Scope=$requestedScope}
   $selectInteractively=-not$hasExplicitPaths
+  if(-not $DryRun -and -not(Test-UEToolSuiteSourceControlStaging) -and (Get-UEToolSuiteSourceControlContext $RepoRoot).Provider -eq 'Perforce'){
+    $project=Get-ProjectContext -RepoRoot $RepoRoot -WorkspacePath $WorkspacePath
+    $relativeWorkspace=[IO.Path]::GetRelativePath($project.RepoRoot,$project.WorkspacePath)
+    [void](Resolve-UEToolSuiteContainedPath $project.RepoRoot $relativeWorkspace)
+    $scopes=@(Get-UEToolSuiteUnrealStageScopes $project.RepoRoot $project.ProjectName)+@($relativeWorkspace)
+    Invoke-UEToolSuiteStagedMutation -RepoRoot $project.RepoRoot -RelativePaths $scopes -Action {
+      param($stageRoot)
+      Invoke-UEToolSuiteWorkspaceAdopt -RepoRoot $stageRoot -WorkspacePath (Join-Path $stageRoot $relativeWorkspace) -Scope $Scope -Path $Path -NonInteractive:$NonInteractive
+    }
+    return
+  }
   $context=Resolve-UEToolSuiteWorkspaceSettingsContext $RepoRoot $WorkspacePath;if(Get-UEToolSuiteWorkspaceState $context){throw 'A workspace provenance ledger already exists; use settings capture or remove the state file to rebuild it.'};$original=Get-Content -LiteralPath $context.WorkspacePath -Raw
   if($DryRun){Write-Output "Workspace: $($context.WorkspacePath)";Write-Output "Adoption scope: $Scope";Write-Output "Selected paths: $($Path -join ', ')";Write-Output 'Adoption would snapshot the current workspace, regenerate pristine Unreal project files, classify the selected paths, and atomically write overlay/workspace/state. Dry run did not regenerate or write any file.';return}
-  try{Invoke-UEToolSuiteUnrealBuild -RepoRoot $context.RepoRoot -CommandArguments @('-NoBuild','-SkipSettingsSync','-NonInteractive','-WorkspacePath',$context.WorkspacePath);$pristine=Read-UEToolSuiteWorkspaceJsonFile $context.WorkspacePath;$old=ConvertFrom-UEToolSuiteJsoncText $original $context.WorkspacePath;$ops=@(Get-UEToolSuiteWorkspaceCaptureOperations -Before $pristine -After $old -Paths $Path -Context $context);if($selectInteractively){for($i=0;$i-lt$ops.Count;$i++){$kind=if([string]$ops[$i].op-like'remove*'){'REMOVAL'}else{if((Get-UEToolSuiteWorkspacePointerResult $pristine ([string]$ops[$i].path)).Exists){'MODIFICATION'}else{'ADDITION'}};Write-Output "[$($i+1)] $kind $($ops[$i].op) $($ops[$i].path)"};$answer=Read-Host "Select changes to adopt into $Scope (comma-separated, or 'all')";if($answer.Trim().ToLowerInvariant()-ne'all'){$selected=@();foreach($token in @($answer-split',')){$index=0;if([int]::TryParse($token.Trim(),[ref]$index)-and$index-ge1-and$index-le$ops.Count){$selected+=$ops[$index-1]}};$ops=@($selected);if($ops.Count-eq0){throw 'No adoption candidates were selected; the original workspace was restored.'}}};$captured=Set-UEToolSuiteWorkspaceCapturedOperations $context $Scope $ops -DryRun;$plan=Get-UEToolSuiteWorkspacePlan $pristine $null $captured.Layers $context;if($plan.HasConflicts){throw 'Adoption produced conflicts.'};$state=New-UEToolSuiteWorkspaceState $context $pristine $plan.Effective;$writes=[ordered]@{};$writes[$captured.OverlayPath]=ConvertTo-UEToolSuiteWorkspaceFileText $captured.Overlay "`n";$writes[$context.WorkspacePath]=ConvertTo-UEToolSuiteWorkspaceFileText $plan.Effective;$writes[$context.Paths.State]=ConvertTo-UEToolSuiteWorkspaceFileText $state "`n";Invoke-UEToolSuiteAtomicTextTransaction $writes;Write-Output "Adopted $($ops.Count) operation(s) into $Scope scope."}catch{[IO.File]::WriteAllText($context.WorkspacePath,$original,[Text.UTF8Encoding]::new($false));throw}
+  try{Invoke-UEToolSuiteUnrealBuild -RepoRoot $context.RepoRoot -CommandArguments @('-NoBuild','-SkipSettingsSync','-NonInteractive','-WorkspacePath',$context.WorkspacePath);$pristine=Read-UEToolSuiteWorkspaceJsonFile $context.WorkspacePath;$old=ConvertFrom-UEToolSuiteJsoncText $original $context.WorkspacePath;$ops=@(Get-UEToolSuiteWorkspaceCaptureOperations -Before $pristine -After $old -Paths $Path -Context $context);if($selectInteractively){for($i=0;$i-lt$ops.Count;$i++){$kind=if([string]$ops[$i].op-like'remove*'){'REMOVAL'}else{if((Get-UEToolSuiteWorkspacePointerResult $pristine ([string]$ops[$i].path)).Exists){'MODIFICATION'}else{'ADDITION'}};Write-Output "[$($i+1)] $kind $($ops[$i].op) $($ops[$i].path)"};$answer=Read-Host "Select changes to adopt into $Scope (comma-separated, or 'all')";if($answer.Trim().ToLowerInvariant()-ne'all'){$selected=@();foreach($token in @($answer-split',')){$index=0;if([int]::TryParse($token.Trim(),[ref]$index)-and$index-ge1-and$index-le$ops.Count){$selected+=$ops[$index-1]}};$ops=@($selected);if($ops.Count-eq0){throw 'No adoption candidates were selected; the original workspace was restored.'}}};$captured=Set-UEToolSuiteWorkspaceCapturedOperations $context $Scope $ops -DryRun;$plan=Get-UEToolSuiteWorkspacePlan $pristine $null $captured.Layers $context;if($plan.HasConflicts){throw 'Adoption produced conflicts.'};$state=New-UEToolSuiteWorkspaceState $context $pristine $plan.Effective;$writes=[ordered]@{};$writes[$captured.OverlayPath]=ConvertTo-UEToolSuiteWorkspaceFileText $captured.Overlay "`n";$writes[$context.WorkspacePath]=ConvertTo-UEToolSuiteWorkspaceFileText $plan.Effective;$writes[$context.Paths.State]=ConvertTo-UEToolSuiteWorkspaceFileText $state "`n";Invoke-UEToolSuiteAtomicTextTransaction $writes -RepoRoot $context.RepoRoot;Write-Output "Adopted $($ops.Count) operation(s) into $Scope scope."}catch{[IO.File]::WriteAllText($context.WorkspacePath,$original,[Text.UTF8Encoding]::new($false));throw}
 }
 
 function Invoke-UEToolSuiteWorkspaceStatus {

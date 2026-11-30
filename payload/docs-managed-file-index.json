@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "payloadVersion": "1.4.0",
-  "generatedUtc": "2026-06-22T01:13:19Z",
+  "payloadVersion": "1.5.0",
+  "generatedUtc": "2026-11-18T00:28:25Z",
   "files": [
     {
       "relativePath": "Docs/_domains.json",
@@ -61,7 +61,7 @@
     {
       "relativePath": "Docs/WorkflowStandards/CLI/Build.md",
       "category": "docs",
-      "sha256": "25f885a7d5067cddc1d6b2961ce8096efb8efae69da248f513dfd6f200ddd4dc"
+      "sha256": "1a4d71e72ff669b5914de0bacf3eab69ba758998f723be8152e773771234fee4"
     },
     {
       "relativePath": "Docs/WorkflowStandards/CLI/Docs.md",
@@ -81,7 +81,7 @@
     {
       "relativePath": "Docs/WorkflowStandards/CLI/Init.md",
       "category": "docs",
-      "sha256": "0c8392e16ca4a99236d5380132cf97de85a987d2068ca6427563e1fbf1ef8c4f"
+      "sha256": "6fce4ab43b8abba05f3929c940322c5d6e498082c4318b0dfb0b9510e7f29afe"
     },
     {
       "relativePath": "Docs/WorkflowStandards/CLI/Multiplayer.md",
@@ -89,9 +89,14 @@
       "sha256": "ad9d19c20d2cb1b78d172578a178ec11568eb001f97a03813faf3faee310603f"
     },
     {
+      "relativePath": "Docs/WorkflowStandards/CLI/Perforce.md",
+      "category": "docs",
+      "sha256": "3e22215a19e02997f5bec745dabaecbc8436d95cee0d442415c948ed9d81a76c"
+    },
+    {
       "relativePath": "Docs/WorkflowStandards/CLI/README.md",
       "category": "docs",
-      "sha256": "d41476c1020bea86e4223f05eebaaec580a333ad95db0c336208cdd748d82dda"
+      "sha256": "f1bc6774de68daaec246711577ed48c7a7f6618c661f146494c28e2f252895ee"
     },
     {
       "relativePath": "Docs/WorkflowStandards/CLI/Settings.md",

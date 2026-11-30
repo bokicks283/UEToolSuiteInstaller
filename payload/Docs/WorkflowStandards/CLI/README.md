@@ -43,6 +43,7 @@ The automatic bootstrap requires Git, PowerShell 7, and a published Git tag matc
 
 | Command | Purpose | Detailed page |
 |---|---|---|
+| `p4` | Inspect Perforce readiness and select a pending changelist. | [Perforce](./Perforce.md) |
 | `help` | Discover the root command surface and command-specific help. | [`ue help`](./Help.md) |
 | `version` | Fetch the latest stable package tag and compare it with this project's declared version. | This page |
 | `update` | Download and install the latest stable release into this project after confirmation. | This page |

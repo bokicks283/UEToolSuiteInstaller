@@ -400,16 +400,8 @@ function Get-DocsToolsRepoRoot {
     }
   }
 
-  if (-not [string]::IsNullOrWhiteSpace($ExplicitRepoRoot)) {
-    return [System.IO.Path]::GetFullPath($ExplicitRepoRoot)
-  }
-
-  $gitRoot = ((git rev-parse --show-toplevel 2>$null) | Select-Object -First 1)
-  if ([string]::IsNullOrWhiteSpace($gitRoot)) {
-    throw "ue-tools docs must be run from inside a git repository or passed -RepoRoot."
-  }
-
-  return $gitRoot.Trim()
+  . (Join-Path $script:DocsToolsScriptsRoot 'Unreal/ProjectDiscovery.ps1')
+  return (Resolve-UEToolSuiteProjectRoot -ExplicitRepoRoot $ExplicitRepoRoot -InvocationName 'ue-tools docs')
 }
 
 function Get-DocsRoot {
@@ -2566,6 +2558,7 @@ function Queue-TocRequest {
     [Parameter(Mandatory)][string]$ResolvedRepoRoot,
     [Parameter(Mandatory)][string]$FilePath
   )
+  if (Test-UEToolSuiteSourceControlStaging) { return }
 
   $requestDir = Get-BridgeRequestDirectory -ResolvedRepoRoot $ResolvedRepoRoot
   New-Item -ItemType Directory -Force -Path $requestDir | Out-Null
@@ -2595,6 +2588,7 @@ function Open-PathInVSCode {
     [Parameter(Mandatory)][string]$ResolvedRepoRoot,
     [Parameter(Mandatory)][string]$FilePath
   )
+  if (Test-UEToolSuiteSourceControlStaging) { return $false }
 
   $codeCliPath = Get-CodeCliPath
   if (-not $codeCliPath) {
@@ -5507,6 +5501,30 @@ function Invoke-DocsToolsMain {
   $remaining = if ($allArgs.Count -gt 1) { @(Get-NormalizedArgumentTail -Values $allArgs -Skip 1) } else { @() }
   if ($remaining.Count -gt 0 -and (Test-DocsToolsHelpToken -Token ([string]$remaining[0]))) {
     Write-Output (Get-DocsToolsCommandHelp -CommandName $command)
+    return
+  }
+
+  if ($command -in @('new-section','new-page','reorder','migrate-sections','visibility','theme','site') -and -not (Test-UEToolSuiteSourceControlStaging) -and (Get-UEToolSuiteSourceControlContext $ResolvedRepoRoot).Provider -eq 'Perforce') {
+    $stageInfo = [pscustomobject]@{Root='';TocFiles=[Collections.Generic.List[string]]::new()}
+    $output = @(Invoke-UEToolSuiteStagedMutation -RepoRoot $ResolvedRepoRoot -RelativePaths @('Docs','website') -Action {
+      param($stageRoot)
+      $stageInfo.Root=$stageRoot
+      Invoke-DocsToolsMain -ResolvedRepoRoot $stageRoot -CommandArguments $CommandArguments
+    } -GetMoves {
+      param($stageRoot,$results,$changes)
+      if ($command -in @('new-section','new-page')) {
+        foreach($change in $changes) {
+          if ($change.Path -match '^Docs/.*\.mdx?$' -and $null -ne $change.Bytes -and [Text.Encoding]::UTF8.GetString($change.Bytes).Contains($script:TocMarker)) { [void]$stageInfo.TocFiles.Add([string]$change.Path) }
+        }
+      }
+      return @{}
+    })
+    foreach($line in $output) { if($line -is [string]){$line.Replace($stageInfo.Root,$ResolvedRepoRoot)}else{$line} }
+    foreach($relative in $stageInfo.TocFiles) {
+      $file=Join-Path $ResolvedRepoRoot $relative
+      $null=Queue-TocRequest -ResolvedRepoRoot $ResolvedRepoRoot -FilePath $file
+      [void](Open-PathInVSCode -ResolvedRepoRoot $ResolvedRepoRoot -FilePath $file)
+    }
     return
   }
 

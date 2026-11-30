@@ -188,6 +188,9 @@ try {
   $pwshPath = (Get-Command pwsh).Source
   if (-not $SkipTests) {
     Invoke-ReleaseTest -PwshPath $pwshPath -TestRunnerPath $testRunnerPath
+    Info "Running isolated Perforce integration tests (requires a test p4d executable)..."
+    & $pwshPath -NoLogo -NoProfile -ExecutionPolicy Bypass -File $testRunnerPath -Name 'perforce*' -FailFast
+    Assert-LastExitCode -Operation "Perforce integration suite"
     Invoke-ReleaseTest -PwshPath $pwshPath -TestRunnerPath $testRunnerPath -ExclusiveName 'ue-sync-automated'
     Invoke-ReleaseTest -PwshPath $pwshPath -TestRunnerPath $testRunnerPath -ExclusiveName 'binary-guard-fixes'
   }

@@ -418,6 +418,16 @@ try {
   $manifestText = Get-Content -LiteralPath $payloadManifestPath -Raw
   Assert-Condition -Name "update module exists" -Condition (Test-Path -LiteralPath $updateModulePath -PathType Leaf) -PassDetail "present" -FailDetail "missing"
   Assert-HasLiteral -Name "global runtime packages update module" -Text $manifestText -Needle "Scripts/UETools/UEToolSuite.Update.psm1"
+  Assert-HasLiteral -Name "global runtime packages standalone project discovery" -Text $manifestText -Needle "Scripts/Unreal/ProjectDiscovery.ps1"
+  Assert-HasLiteral -Name "global runtime packages provider transactions" -Text $manifestText -Needle "Scripts/UETools/UEToolSuite.SourceControl.psm1"
+  $providerManifest = $manifestText | ConvertFrom-Json
+  Assert-Condition -Name "Perforce manages its own ignore policy" -Condition (@($providerManifest.sourceControlProviders.Perforce.managedTextItems).Count -eq 1 -and $providerManifest.sourceControlProviders.Perforce.managedTextItems[0] -eq '.p4ignore') -PassDetail 'Perforce ignore policy' -FailDetail 'unexpected provider assets'
+  Assert-Condition -Name "Perforce installs no Git hook assets" -Condition (@($providerManifest.sourceControlProviders.Perforce.projectItems).Count -eq 0) -PassDetail 'no hooks' -FailDetail 'unexpected project assets'
+  Assert-Condition -Name "Perforce website excludes Git-only ignore file" -Condition ('website/.gitignore' -in $providerManifest.sourceControlProviders.Perforce.excludedWebsiteItems) -PassDetail 'provider-specific exclusion' -FailDetail 'Git-only website asset would be installed'
+  Assert-Condition -Name "Git retains hook assets" -Condition ('.githooks' -in $providerManifest.sourceControlProviders.Git.projectItems -and 'Scripts/git-hooks' -in $providerManifest.sourceControlProviders.Git.projectItems) -PassDetail 'Git hooks retained' -FailDetail 'Git hook contract changed'
+  $docsIndex = Get-Content (Join-Path $repoRoot 'payload/docs-managed-file-index.json') -Raw | ConvertFrom-Json
+  Assert-Condition -Name "Perforce guide is managed documentation" -Condition ('Docs/WorkflowStandards/CLI/Perforce.md' -in $docsIndex.files.relativePath) -PassDetail 'managed guide' -FailDetail 'missing guide'
+  Assert-HasLiteral -Name "release publisher requires disposable Perforce integration tests" -Text $releasePublisherText -Needle "perforce*"
   $coreModuleText = Get-Content -LiteralPath (Join-Path $repoRoot "payload\Scripts\UETools\UEToolSuite.Core.psm1") -Raw
   Assert-HasLiteral -Name "core module exports plain text logger" -Text $coreModuleText -Needle "  Text,"
   Assert-HasLiteral -Name "stable launcher checks project marker" -Text $installerText -Needle '$projectMarker = Join-Path $resolvedRepoRoot ".ue-tools\global-cli.json"'

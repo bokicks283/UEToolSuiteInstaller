@@ -2,6 +2,8 @@
 
 Standalone installer/updater for a portable Unreal Engine 5 tooling suite.
 
+Git and Perforce-backed projects use the same Unreal, workspace, docs, AI, art and multiplayer commands. Select `-SourceControlProvider Auto|Git|Perforce` in the installer or use the GUI provider selector. Perforce writes use explicit checkout/changelists; Git hooks and conflict helpers remain Git-only. See the [Perforce workflow guide](payload/Docs/WorkflowStandards/CLI/Perforce.md).
+
 This repository owns:
 - installer/update logic (`Install-UEToolSuite.ps1`)
 - installable payload (`payload/`)
@@ -23,7 +25,7 @@ Every install places the reusable CLI runtime under `%LOCALAPPDATA%\UEToolSuite\
 
 Unless `-SkipArtSourceTools` is selected, installation creates the project-local `ArtSource/_Template` layout with `Source`, `Textures`, and `Exports` folders so a new project is immediately ready for `ue-tools art`.
 
-The installer uses `payload/ue-tool-suite.manifest.json` to decide managed paths and marker-managed root text blocks (`.gitattributes`, `.gitignore`).
+The installer uses `payload/ue-tool-suite.manifest.json` to decide managed paths and provider-specific root text blocks (`.gitattributes`/`.gitignore` for Git, `.p4ignore` for Perforce).
 
 Docs and website updates are preserve-first:
 - existing unmanaged `website/` folders are left untouched by default
@@ -94,7 +96,7 @@ pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\Tests\Run-UEToolSuiteTes
 ## Build `.exe` Installer
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\Scripts\Publish-InstallerExe.ps1 -Version 1.4.0
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\Scripts\Publish-InstallerExe.ps1 -Version 1.5.0
 ```
 
 Output:
@@ -107,7 +109,7 @@ After updating the versioned manifests, committing the release, and pushing `mai
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass `
   -File .\Scripts\Publish-GitHubRelease.ps1 `
-  -Version 1.4.0
+  -Version 1.5.0
 ```
 
 This local command runs the release test gates, builds the installer, pushes the annotated version tag, and creates the GitHub Release. The CLI bootstrap only requires the pushed version tag; it does not depend on GitHub Actions or a GitHub Release.
