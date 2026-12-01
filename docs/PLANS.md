@@ -1,5 +1,17 @@
 # Execution plans
 
+## First-time workspace setup from saved configuration (2026-12-01)
+
+User authorized merging and publishing this change after the focused checks passed. Release version is 1.6.0 under the repository's minor-version policy for a backward-compatible command. Publish through the local release gates and deliver the tagged installer for teammate acceptance; no live teammate workspace was available for direct testing.
+
+- [x] Reproduce a teammate's default workspace differing from current Unreal output with saved Team operations but no ledger.
+- [x] Add explicit `ue settings initialize` to regenerate a baseline and apply existing layers without capturing the old workspace; retain a byte backup and reject existing ledgers.
+- [x] Stage setup for Git and Perforce, with no real-project changes on generation, validation or transaction failure; keep ordinary first-run build guards unchanged.
+- [x] Cover CLI preview/help, saved-layer preservation, effective workspace/ledger, repeat refusal, rollback and idempotent follow-up sync.
+- [x] Update settings documentation/managed checksum and pass workspace, Perforce, regeneration and packaging checks.
+
+Validation: the perforce-workspace, workspace-settings, ue-sync-regeneration and packaging-contracts suites passed. Git/P4 fixtures cover old-default replacement, unchanged saved Team operations, byte-exact backup, generation/fallback failure isolation, preserved compiled outputs, existing-ledger refusal and byte-preserving subsequent sync. Settings passed 54 assertions, regeneration 75 and packaging 609. No live project was initialized and no release was published for this change.
+
 ## Publish Perforce support as v1.5.0 (2026-11-30)
 
 User reported all acceptance tests and the requested regression suites passing. Release authorization covers committing the outstanding fixes, opening and merging feat/perforce-support into main, and publishing the new GitHub version/tag and installer.
