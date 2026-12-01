@@ -6,7 +6,7 @@ $repoRoot=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'TestSupport/PerforceFixtures.ps1')
 $scratch=New-TestScratchRoot -Prefix 'uetools perforce workspace'
 $saved=@{};$fixture=$null;$location=Get-Location
-foreach($name in @('LOCALAPPDATA','P4CHARSET','P4PORT','P4USER','P4CLIENT','P4CONFIG','P4IGNORE','P4PASSWD','P4TICKETS','P4TRUST','UE_SYNC_UVS_PATH','UE_ENGINE_DIR','UE_TOOLS_WORKSPACE_DEBUG','UE_TOOLS_TEST_GENERATE_IGNORED_AUTHOR')){$saved[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
+foreach($name in @('LOCALAPPDATA','P4CHARSET','P4PORT','P4USER','P4CLIENT','P4CONFIG','P4IGNORE','P4PASSWD','P4TICKETS','P4TRUST','UE_SYNC_UVS_PATH','UE_ENGINE_DIR','UE_TOOLS_WORKSPACE_DEBUG','UE_TOOLS_TEST_GENERATE_IGNORED_AUTHOR','UE_TOOLS_TEST_FAIL_GENERATION')){$saved[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 try{
   $settingsModule=Import-Module (Join-Path $repoRoot 'payload/Scripts/UETools/UEToolSuite.Settings.psm1') -Force -DisableNameChecking -PassThru
   $same=& $settingsModule {Test-UEToolSuiteWorkspaceValueEqual ([ordered]@{a=1;b=[ordered]@{x=$false;y=@()}}) ([ordered]@{b=[ordered]@{y=@();x=$false};a=1})}
@@ -60,7 +60,7 @@ try{
   }
   Write-Host '[PASS] Repeated in-process CLI calls reload the provider; staging canonicalizes forward-slash project roots'
   $fakeEngine=Join-Path $scratch 'Fake Engine'
-  Write-TestUtf8NoBomFile (Join-Path $fakeEngine 'Engine/Build/BatchFiles/Build.bat') "@echo off`r`nexit /b 0`r`n"
+  Write-TestUtf8NoBomFile (Join-Path $fakeEngine 'Engine/Build/BatchFiles/Build.bat') "@echo off`r`nif `"%UE_TOOLS_TEST_FAIL_GENERATION%`"==`"1`" exit /b 1`r`nexit /b 0`r`n"
   $env:UE_ENGINE_DIR=$fakeEngine
   $worker=Join-Path $scratch 'Generate.ps1'
   Write-TestUtf8NoBomFile $worker @'
@@ -79,12 +79,16 @@ $vscode=Join-Path $root '.vscode'
 [IO.Directory]::CreateDirectory($vscode)|Out-Null
 [IO.File]::WriteAllText((Join-Path $vscode 'c_cpp_properties.json'),(@{version=4;configurations=@(@{name='Win64';includePath=@($root)})}|ConvertTo-Json -Depth 10))
 if($env:UE_TOOLS_TEST_GENERATE_IGNORED_AUTHOR -eq '1'){[IO.File]::WriteAllText((Join-Path $vscode 'authored-test.json'),'{}')}
+if($env:UE_TOOLS_TEST_FAIL_GENERATION -eq '1'){throw 'Synthetic generator failure after workspace write'}
 '@
   $uvs=Join-Path $scratch 'Generate.cmd'
   Write-TestUtf8NoBomFile $uvs "@echo off`r`npwsh -NoLogo -NoProfile -File `"%~dp0Generate.ps1`" `"%~2`"`r`nexit /b %ERRORLEVEL%`r`n"
   $env:UE_SYNC_UVS_PATH=$uvs
   & pwsh -NoLogo -NoProfile -File $worker (Join-Path $project 'PortableP4.uproject')
   if($LASTEXITCODE -ne 0){throw 'Could not initialize synthetic workspace.'}
+  # Ensure the reporting witness actually changes after normalization; an
+  # already-current generated file must not be reported as an applied edit.
+  Write-TestUtf8NoBomFile (Join-Path $project '.vscode/c_cpp_properties.json') '{"version":4,"configurations":[]}'
   $workspace=Join-Path $project 'PortableP4.code-workspace'
   Invoke-TestP4 $fixture @('add','-I','-f',$workspace)|Out-Null
   Invoke-TestP4 $fixture @('submit','-d','Disposable tracked workspace',$workspace)|Out-Null
@@ -183,6 +187,45 @@ if($env:UE_TOOLS_TEST_GENERATE_IGNORED_AUTHOR -eq '1'){[IO.File]::WriteAllText((
   $blocked=@(& pwsh -NoLogo -NoProfile -File $entrypoint build -NoBuild -NonInteractive) -join "`n"
   if($LASTEXITCODE -eq 0 -or $blocked -notlike '*depot-tracked generated output*' -or -not(Test-Path -LiteralPath $pluginOutput)){throw "Tracked plugin output was not protected: $blocked"}
   Write-Host '[PASS] Nested plugin generated output is protected before generation or compilation'
+  foreach($provider in @('Git','Perforce')){
+    $bootstrap=New-TestUEProjectRepo -Root $fixture.RootA -Name "Bootstrap$provider" -WithSourceModule -WithGit:($provider -eq 'Git')
+    $bootstrapWorkspace=Join-Path $bootstrap "Bootstrap$provider.code-workspace"
+    Write-TestUtf8NoBomFile (Join-Path $bootstrap '.ue-tools/source-control.json') (@{schemaVersion=1;provider=$provider}|ConvertTo-Json)
+    Write-TestUtf8NoBomFile (Join-Path $bootstrap 'Scripts/ue-tools.ps1') '# Fixture shim'
+    & pwsh -NoLogo -NoProfile -File $worker (Join-Path $bootstrap "Bootstrap$provider.uproject")
+    $defaults=Read-UEToolSuiteWorkspaceJsonFile $bootstrapWorkspace
+    $defaults.settings['fixture.generatedRoot']='older Unreal default'
+    Write-TestUtf8NoBomFile $bootstrapWorkspace ($defaults|ConvertTo-Json -Depth 20)
+    $teamPath=Join-Path $bootstrap '.ue-tools/workspace-settings/team.jsonc'
+    Write-TestUtf8NoBomFile $teamPath '{"schemaVersion":1,"scope":"Team","operations":[{"op":"set","path":"/settings/editor.wordWrap","value":"on"}]}'
+    $bootstrapStorage=Get-UEToolSuiteWorkspaceStoragePaths $bootstrap $bootstrapWorkspace
+    $originalHash=Get-UEToolSuiteFileHash $bootstrapWorkspace
+    $teamHash=Get-UEToolSuiteFileHash $teamPath
+    $cachedOutput=Join-Path $bootstrap 'Intermediate/Build/keep.obj'
+    Write-TestUtf8NoBomFile $cachedOutput 'Existing compiled output'
+    $cachedHash=Get-UEToolSuiteFileHash $cachedOutput
+    $preview=@(& pwsh -NoLogo -NoProfile -File $entrypoint -RepoRoot $bootstrap settings initialize -WorkspacePath $bootstrapWorkspace -DryRun -NonInteractive) -join "`n"
+    if($LASTEXITCODE -ne 0 -or $preview -notlike '*saved*' -or (Get-UEToolSuiteFileHash $bootstrapWorkspace) -ne $originalHash -or (Test-Path -LiteralPath $bootstrapStorage.State)){throw "First-time setup preview failed for ${provider}: $preview"}
+    try{
+      $env:UE_TOOLS_TEST_FAIL_GENERATION='1'
+      $rejected=@(& pwsh -NoLogo -NoProfile -File $entrypoint -RepoRoot $bootstrap settings initialize -WorkspacePath $bootstrapWorkspace -NonInteractive) -join "`n"
+      if($LASTEXITCODE -eq 0 -or (Get-UEToolSuiteFileHash $bootstrapWorkspace) -ne $originalHash -or (Get-UEToolSuiteFileHash $teamPath) -ne $teamHash -or (Test-Path -LiteralPath $bootstrapStorage.State) -or (Test-Path -LiteralPath (Join-Path $bootstrap '.ue-tools/local/workspace-initialization'))){throw "Failed initialization changed the original project for ${provider}: $rejected"}
+    }finally{$env:UE_TOOLS_TEST_FAIL_GENERATION=$null}
+    $setup=@(& pwsh -NoLogo -NoProfile -File $entrypoint -RepoRoot $bootstrap settings initialize -WorkspacePath $bootstrapWorkspace -NonInteractive) -join "`n"
+    if($LASTEXITCODE -ne 0){throw "First-time setup failed for ${provider}: $setup"}
+    if((Get-UEToolSuiteFileHash $cachedOutput) -ne $cachedHash){throw 'Initialization removed existing compilation outputs'}
+    $effective=Read-UEToolSuiteWorkspaceJsonFile $bootstrapWorkspace
+    $ledger=Read-UEToolSuiteWorkspaceJsonFile $bootstrapStorage.State
+    $backups=@(Get-ChildItem -LiteralPath (Join-Path $bootstrap '.ue-tools/local/workspace-initialization') -File -Recurse)
+    if($effective.settings['editor.wordWrap'] -ne 'on' -or $ledger.pristine.settings.Contains('editor.wordWrap') -or $effective.settings['fixture.generatedRoot'] -ne $bootstrap -or (Get-UEToolSuiteFileHash $teamPath) -ne $teamHash -or $backups.Count -ne 1 -or (Get-UEToolSuiteFileHash $backups[0].FullName) -ne $originalHash){throw "First-time setup lost saved settings, baseline or original backup for $provider"}
+    $effectiveHash=Get-UEToolSuiteFileHash $bootstrapWorkspace
+    $stateHash=Get-UEToolSuiteFileHash $bootstrapStorage.State
+    $repeat=@(& pwsh -NoLogo -NoProfile -File $entrypoint -RepoRoot $bootstrap settings initialize -WorkspacePath $bootstrapWorkspace -NonInteractive) -join "`n"
+    if($LASTEXITCODE -eq 0 -or $repeat -notlike '*ledger already exists*'){throw 'First-time setup overwrote existing provenance'}
+    & pwsh -NoLogo -NoProfile -File $entrypoint -RepoRoot $bootstrap settings sync -WorkspacePath $bootstrapWorkspace -NonInteractive | Out-Null
+    if($LASTEXITCODE -ne 0 -or (Get-UEToolSuiteFileHash $bootstrapWorkspace) -ne $effectiveHash -or (Get-UEToolSuiteFileHash $bootstrapStorage.State) -ne $stateHash){throw 'Post-initialization sync was not byte-preserving'}
+    Write-Host "[PASS] $provider first-time setup applies saved Team settings to a fresh baseline, backs up defaults, and preserves provenance"
+  }
 }finally{
   Set-Location -LiteralPath $location
   Remove-TestPerforceFixture $fixture

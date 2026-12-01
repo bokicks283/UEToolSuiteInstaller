@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "payloadVersion": "1.5.0",
+  "payloadVersion": "1.6.0",
   "generatedUtc": "2026-11-18T00:28:25Z",
   "files": [
     {
@@ -101,7 +101,7 @@
     {
       "relativePath": "Docs/WorkflowStandards/CLI/Settings.md",
       "category": "docs",
-      "sha256": "8d959658d6555c40413c4073d4c7da1bb22fca32a537f6e7bb2889da54036b1d"
+      "sha256": "4ff774d13537f2790a6fb96b984129383280b4a9afe2058e7a6540729223cacb"
     },
     {
       "relativePath": "Docs/WorkflowStandards/CodingStandards/_category_.json",

@@ -554,7 +554,7 @@ function Invoke-UEToolSuiteWorkspaceSync {
   param([Parameter(Mandatory)][string]$RepoRoot,[string]$WorkspacePath,[switch]$DryRun,[switch]$NonInteractive,[AllowNull()][System.Collections.IDictionary]$PristineOverride,[AllowNull()]$PreviousWorkspaceContent)
   $context=Resolve-UEToolSuiteWorkspaceSettingsContext $RepoRoot $WorkspacePath;$layers=Get-UEToolSuiteWorkspaceLayers $context;$state=Get-UEToolSuiteWorkspaceState $context
   $live=if($null -ne $PristineOverride){Copy-UEToolSuiteWorkspaceValue $PristineOverride}else{Read-UEToolSuiteWorkspaceJsonFile $context.WorkspacePath}
-  if($null -eq $state){if($null -eq $PreviousWorkspaceContent){throw "No workspace provenance ledger exists. Run 'ue settings adopt', or run a normal regeneration-enabled build to initialize an unchanged workspace."};$previous=ConvertFrom-UEToolSuiteJsoncText $PreviousWorkspaceContent $context.WorkspacePath;if(-not(Test-UEToolSuiteWorkspaceValueEqual $previous $live)){throw "Workspace changed during first provenance-aware regeneration, but no ledger exists. The original workspace was restored. Run 'ue settings adopt' to review and classify existing customization."}}
+  if($null -eq $state){if($null -eq $PreviousWorkspaceContent){throw "No workspace provenance ledger exists. Run 'ue settings initialize' to replace defaults with saved configuration, or 'ue settings adopt' to preserve existing customization."};$previous=ConvertFrom-UEToolSuiteJsoncText $PreviousWorkspaceContent $context.WorkspacePath;if(-not(Test-UEToolSuiteWorkspaceValueEqual $previous $live)){throw "Workspace changed during first provenance-aware regeneration, but no ledger exists. The original workspace was restored. Run 'ue settings adopt' to review existing customization, or 'ue settings initialize' to replace defaults with saved configuration."}}
   $candidatePristine=if($state -and (Test-UEToolSuiteWorkspaceValueEqual $live $state.effective)){$state.pristine}else{$live}
   $previousPristine=if($state){$state.pristine}else{$null};$plan=Get-UEToolSuiteWorkspacePlan $candidatePristine $previousPristine $layers $context
   if($plan.HasConflicts){Write-UEToolSuiteWorkspacePlanSummary $plan -DryRun:$DryRun;throw "Workspace settings synchronization has $($plan.Conflicts.Count) conflict(s); nothing was written."}
@@ -657,6 +657,45 @@ function Invoke-UEToolSuiteWorkspaceAdopt {
   try{Invoke-UEToolSuiteUnrealBuild -RepoRoot $context.RepoRoot -CommandArguments @('-NoBuild','-SkipSettingsSync','-NonInteractive','-WorkspacePath',$context.WorkspacePath);$pristine=Read-UEToolSuiteWorkspaceJsonFile $context.WorkspacePath;$old=ConvertFrom-UEToolSuiteJsoncText $original $context.WorkspacePath;$ops=@(Get-UEToolSuiteWorkspaceCaptureOperations -Before $pristine -After $old -Paths $Path -Context $context);if($selectInteractively){for($i=0;$i-lt$ops.Count;$i++){$kind=if([string]$ops[$i].op-like'remove*'){'REMOVAL'}else{if((Get-UEToolSuiteWorkspacePointerResult $pristine ([string]$ops[$i].path)).Exists){'MODIFICATION'}else{'ADDITION'}};Write-Output "[$($i+1)] $kind $($ops[$i].op) $($ops[$i].path)"};$answer=Read-Host "Select changes to adopt into $Scope (comma-separated, or 'all')";if($answer.Trim().ToLowerInvariant()-ne'all'){$selected=@();foreach($token in @($answer-split',')){$index=0;if([int]::TryParse($token.Trim(),[ref]$index)-and$index-ge1-and$index-le$ops.Count){$selected+=$ops[$index-1]}};$ops=@($selected);if($ops.Count-eq0){throw 'No adoption candidates were selected; the original workspace was restored.'}}};$captured=Set-UEToolSuiteWorkspaceCapturedOperations $context $Scope $ops -DryRun;$plan=Get-UEToolSuiteWorkspacePlan $pristine $null $captured.Layers $context;if($plan.HasConflicts){throw 'Adoption produced conflicts.'};$state=New-UEToolSuiteWorkspaceState $context $pristine $plan.Effective;$writes=[ordered]@{};$writes[$captured.OverlayPath]=ConvertTo-UEToolSuiteWorkspaceFileText $captured.Overlay "`n";$writes[$context.WorkspacePath]=ConvertTo-UEToolSuiteWorkspaceFileText $plan.Effective;$writes[$context.Paths.State]=ConvertTo-UEToolSuiteWorkspaceFileText $state "`n";Invoke-UEToolSuiteAtomicTextTransaction $writes -RepoRoot $context.RepoRoot;Write-Output "Adopted $($ops.Count) operation(s) into $Scope scope."}catch{[IO.File]::WriteAllText($context.WorkspacePath,$original,[Text.UTF8Encoding]::new($false));throw}
 }
 
+function Invoke-UEToolSuiteWorkspaceInitialize {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$RepoRoot,[string]$WorkspacePath,[switch]$DryRun,[switch]$NonInteractive)
+
+  $context=Resolve-UEToolSuiteWorkspaceSettingsContext $RepoRoot $WorkspacePath
+  if(Get-UEToolSuiteWorkspaceState $context){throw 'A workspace provenance ledger already exists; use settings sync to apply saved configuration.'}
+  $layers=Get-UEToolSuiteWorkspaceLayers $context
+  Assert-UEToolSuiteWorkspaceLayersValid $layers
+  $operationCount=@($layers | ForEach-Object { $_.Overlay.operations } | Where-Object { $null -ne $_ }).Count
+  if(-not $operationCount){throw 'No saved workspace operations exist. Use settings adopt to preserve existing customization.'}
+  if($DryRun){
+    Write-Output "Workspace: $($context.WorkspacePath)"
+    Write-Output "First-time setup would replace the current workspace with fresh Unreal defaults plus $operationCount saved operation(s) from Team, User and Project layers."
+    Write-Output 'The original workspace would be backed up under .ue-tools/local/workspace-initialization. Saved overlays are not changed. No regeneration or writes occurred.'
+    return
+  }
+
+  $relativeWorkspace=[IO.Path]::GetRelativePath($context.RepoRoot,$context.WorkspacePath)
+  [void](Resolve-UEToolSuiteContainedPath $context.RepoRoot $relativeWorkspace)
+  $backupRelative='.ue-tools/local/workspace-initialization/'+[guid]::NewGuid().ToString('N')+'/'+[IO.Path]::GetFileName($context.WorkspacePath)
+  $scopes=@(Get-UEToolSuiteUnrealStageScopes $context.RepoRoot $context.Project.ProjectName)+@($relativeWorkspace,$backupRelative)
+  Invoke-UEToolSuiteStagedMutation -RepoRoot $context.RepoRoot -RelativePaths $scopes -Action {
+    param($stageRoot)
+    $stagedWorkspace=Join-Path $stageRoot $relativeWorkspace
+    $backup=Join-Path $stageRoot $backupRelative
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $backup)) | Out-Null
+    [IO.File]::WriteAllBytes($backup,[IO.File]::ReadAllBytes($stagedWorkspace))
+    # Regenerate only in the disposable tree; do not capture the old defaults
+    # as user intent or delete compiled outputs in the real project.
+    Invoke-UEToolSuiteUnrealBuild -RepoRoot $stageRoot -CommandArguments @('-NoBuild','-SkipSettingsSync','-NonInteractive','-WorkspacePath',$stagedWorkspace)
+    $generated=[IO.File]::ReadAllText($stagedWorkspace)
+    $generated=Convert-UEToolSuiteStagedText $generated $stageRoot $context.RepoRoot
+    $pristine=ConvertFrom-UEToolSuiteJsoncText $generated $stagedWorkspace
+    [void](Invoke-UEToolSuiteWorkspaceSync -RepoRoot $stageRoot -WorkspacePath $stagedWorkspace -PristineOverride $pristine -PreviousWorkspaceContent $generated -NonInteractive)
+  }
+  Write-Output "Initialized workspace from saved configuration: $($context.WorkspacePath)"
+  Write-Output "Original workspace backup: $(Join-Path $context.RepoRoot $backupRelative)"
+}
+
 function Invoke-UEToolSuiteWorkspaceStatus {
   param([string]$RepoRoot,[string]$WorkspacePath)
   $context=Resolve-UEToolSuiteWorkspaceSettingsContext $RepoRoot $WorkspacePath;$layers=Get-UEToolSuiteWorkspaceLayers $context;$state=Get-UEToolSuiteWorkspaceState $context;Write-Output "Workspace: $($context.WorkspacePath)";Write-Output "Profile: $($context.Paths.ProfileId)";Write-Output "State: $(if($state){$context.Paths.State}else{'missing (run settings adopt or build)'})";foreach($layer in $layers){Write-Output "$($layer.Scope): $($layer.Path) [$(@($layer.Overlay.operations).Count) operations]";foreach($op in @($layer.Overlay.operations)){Write-Output "  $($op.op) $($op.path)"}};if($state){$live=Read-UEToolSuiteWorkspaceJsonFile $context.WorkspacePath;$drift=-not(Test-UEToolSuiteWorkspaceValueEqual $live $state.effective);Write-Output "Drift: $(if($drift){'live workspace differs from last effective state'}else{'none'})";$candidate=if($drift){$live}else{$state.pristine};$plan=Get-UEToolSuiteWorkspacePlan $candidate $state.pristine $layers $context;Write-Output "Conflicts: $($plan.Conflicts.Count)";foreach($conflict in $plan.Conflicts){Write-Output "  $($conflict.Path) [$($conflict.Layer)] - $($conflict.Resolution)"}}
@@ -665,7 +704,7 @@ function Invoke-UEToolSuiteWorkspaceStatus {
 function ConvertTo-UEToolSuiteSettingsCommandParameters {
   param(
     [string]$RepoRoot,
-    [Parameter(Mandatory)][ValidateSet('sync','capture','adopt','status')][string]$Subcommand,
+    [Parameter(Mandatory)][ValidateSet('sync','capture','adopt','initialize','status')][string]$Subcommand,
     [string[]]$Arguments
   )
 
@@ -673,6 +712,7 @@ function ConvertTo-UEToolSuiteSettingsCommandParameters {
     sync = @('reporoot','workspacepath','dryrun','noninteractive')
     capture = @('reporoot','workspacepath','scope','path','dryrun','noninteractive')
     adopt = @('reporoot','workspacepath','scope','path','dryrun','noninteractive')
+    initialize = @('reporoot','workspacepath','dryrun','noninteractive')
     status = @('reporoot','workspacepath')
   }
   $valueOptions = @('reporoot','workspacepath','scope','path')
@@ -723,17 +763,18 @@ function Get-UEToolSuiteSettingsHelpText {
   if ([string]::IsNullOrWhiteSpace($Subcommand)) {
     return @(
       'VS Code workspace settings synchronization.'
-      'Usage: ue settings <sync|capture|adopt|status|help> [options]'
+      'Usage: ue settings <sync|capture|adopt|initialize|status|help> [options]'
       ''
       'Commands:'
       '  sync      Validate and apply operations that are already owned.'
       '  capture   Convert selected live workspace changes into owned operations.'
       '  adopt     Establish provenance for a workspace that may already be customized.'
+      '  initialize Replace first-time defaults with fresh Unreal output plus saved layers; back up the old workspace.'
       '  status    Inspect workspace selection, layers, state, drift, and conflicts.'
       ''
       'Getting started:'
       '  1. Run: ue settings status -WorkspacePath ".\Game.code-workspace"'
-      '  2. If state is missing and the workspace is customized, use settings adopt.'
+      '  2. If state is missing, use settings initialize for defaults plus saved layers, or settings adopt to preserve customization.'
       '  3. If state exists, use settings capture for new edits and settings sync to apply ownership.'
       ''
       'Help:'
@@ -799,6 +840,24 @@ function Get-UEToolSuiteSettingsHelpText {
         'Team is tracked and portable. User is machine-local and reusable. Project is private to this repository and user.'
       )
     }
+    'initialize' {
+      return @(
+        'Usage: ue settings initialize [-RepoRoot <path>] [-WorkspacePath <path>] [-DryRun] [-NonInteractive]'
+        'What it does:'
+        'First-time setup only: requires saved operations and no existing ledger.'
+        'Replaces the current workspace with freshly generated Unreal defaults plus saved Team, User and Project layers.'
+        'Does not adopt current workspace differences or modify saved overlays. Backs up the original workspace under .ue-tools/local/workspace-initialization.'
+        'Regeneration runs in a disposable stage; real project compilation caches are preserved. No build or submission runs.'
+        'Options:'
+        '  -RepoRoot <path>       Select the project root.'
+        '  -WorkspacePath <path>  Select the workspace.'
+        '  -DryRun               Describe setup without regeneration or file writes.'
+        '  -NonInteractive       Run without prompts; initialize explicitly replaces current defaults.'
+        'Examples:'
+        '  ue settings initialize -WorkspacePath ".\Game.code-workspace" -DryRun'
+        '  ue settings initialize -WorkspacePath ".\Game.code-workspace" -NonInteractive'
+      )
+    }
     'adopt' {
       return @(
         'Establish provenance for an existing customized workspace.'
@@ -854,7 +913,7 @@ function Get-UEToolSuiteSettingsHelpText {
     default {
       return @(
         "Unknown settings help topic '$Subcommand'."
-        'Available topics: sync, capture, adopt, status.'
+        'Available topics: sync, capture, adopt, initialize, status.'
         'Run: ue settings help'
       )
     }
@@ -865,8 +924,8 @@ function Invoke-UEToolSuiteSettingsCommand {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$RepoRoot,[string[]]$CommandArguments=@())
   if(@($CommandArguments).Count-eq0 -or [string]$CommandArguments[0] -in @('help','--help','-help','-h','/?','-?')){$topic=if($CommandArguments.Count-gt1){[string]$CommandArguments[1]}else{''};Get-UEToolSuiteSettingsHelpText $topic|Write-Output;return}
-  $sub=[string]$CommandArguments[0];$tail=@($CommandArguments|Select-Object -Skip 1);if(@($tail|Where-Object{$_ -in @('help','--help','-help','-h','/?','-?')}).Count-gt0){Get-UEToolSuiteSettingsHelpText $sub|Write-Output;return};$normalizedSubcommand=$sub.Trim().ToLowerInvariant();if($normalizedSubcommand -notin @('sync','capture','adopt','status')){throw "Unknown settings subcommand '$sub'. Run 'ue settings help'."};$p=ConvertTo-UEToolSuiteSettingsCommandParameters -RepoRoot $RepoRoot -Subcommand $normalizedSubcommand -Arguments $tail
-  switch($normalizedSubcommand){'sync'{[void](Invoke-UEToolSuiteWorkspaceSync @p)}'capture'{if(-not$p.Scope){throw 'settings capture requires -Scope Team, User, or Project.'};Invoke-UEToolSuiteWorkspaceCapture @p}'adopt'{Invoke-UEToolSuiteWorkspaceAdopt @p}'status'{Invoke-UEToolSuiteWorkspaceStatus @p}}
+  $sub=[string]$CommandArguments[0];$tail=@($CommandArguments|Select-Object -Skip 1);if(@($tail|Where-Object{$_ -in @('help','--help','-help','-h','/?','-?')}).Count-gt0){Get-UEToolSuiteSettingsHelpText $sub|Write-Output;return};$normalizedSubcommand=$sub.Trim().ToLowerInvariant();if($normalizedSubcommand -notin @('sync','capture','adopt','initialize','status')){throw "Unknown settings subcommand '$sub'. Run 'ue settings help'."};$p=ConvertTo-UEToolSuiteSettingsCommandParameters -RepoRoot $RepoRoot -Subcommand $normalizedSubcommand -Arguments $tail
+  switch($normalizedSubcommand){'initialize'{Invoke-UEToolSuiteWorkspaceInitialize @p}'sync'{[void](Invoke-UEToolSuiteWorkspaceSync @p)}'capture'{if(-not$p.Scope){throw 'settings capture requires -Scope Team, User, or Project.'};Invoke-UEToolSuiteWorkspaceCapture @p}'adopt'{Invoke-UEToolSuiteWorkspaceAdopt @p}'status'{Invoke-UEToolSuiteWorkspaceStatus @p}}
 }
 
-Export-ModuleMember -Function ConvertFrom-UEToolSuiteJsoncText,Read-UEToolSuiteWorkspaceJsonFile,Copy-UEToolSuiteWorkspaceValue,Get-UEToolSuiteWorkspaceStoragePaths,Resolve-UEToolSuiteWorkspaceSettingsContext,Get-UEToolSuiteWorkspaceLayers,Assert-UEToolSuiteWorkspaceLayersValid,Get-UEToolSuiteWorkspacePlan,Invoke-UEToolSuiteWorkspaceSync,Get-UEToolSuiteWorkspaceCaptureOperations,Test-UEToolSuiteWorkspaceConfiguration,Invoke-UEToolSuiteWorkspaceCapture,Invoke-UEToolSuiteWorkspaceAdopt,Invoke-UEToolSuiteWorkspaceStatus,Get-UEToolSuiteSettingsHelpText,Invoke-UEToolSuiteSettingsCommand
+Export-ModuleMember -Function ConvertFrom-UEToolSuiteJsoncText,Read-UEToolSuiteWorkspaceJsonFile,Copy-UEToolSuiteWorkspaceValue,Get-UEToolSuiteWorkspaceStoragePaths,Resolve-UEToolSuiteWorkspaceSettingsContext,Get-UEToolSuiteWorkspaceLayers,Assert-UEToolSuiteWorkspaceLayersValid,Get-UEToolSuiteWorkspacePlan,Invoke-UEToolSuiteWorkspaceSync,Get-UEToolSuiteWorkspaceCaptureOperations,Test-UEToolSuiteWorkspaceConfiguration,Invoke-UEToolSuiteWorkspaceCapture,Invoke-UEToolSuiteWorkspaceAdopt,Invoke-UEToolSuiteWorkspaceInitialize,Invoke-UEToolSuiteWorkspaceStatus,Get-UEToolSuiteSettingsHelpText,Invoke-UEToolSuiteSettingsCommand

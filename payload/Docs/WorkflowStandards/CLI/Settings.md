@@ -97,6 +97,20 @@ ue settings status -WorkspacePath ".\CPP_Tests.code-workspace"
 
 Then choose one path:
 
+### First-time defaults with saved configuration
+
+When the workspace still contains Unreal defaults and the project already has saved Team, User or Project operations, initialize from those layers instead of adopting the defaults:
+
+```powershell
+ue settings initialize -WorkspacePath ".\Game.code-workspace" -DryRun
+ue settings initialize -WorkspacePath ".\Game.code-workspace" -NonInteractive
+ue settings status -WorkspacePath ".\Game.code-workspace"
+```
+
+This explicitly replaces the current workspace with freshly generated Unreal output plus the existing saved layers. It does not capture differences from the old workspace or modify overlays. A byte-for-byte backup of the original workspace is retained under `.ue-tools/local/workspace-initialization/<id>/`. The command requires saved operations and no existing provenance ledger; use `settings sync` once a ledger exists, or `settings adopt` when existing workspace customizations must be preserved.
+
+Initialization plans regeneration and settings application in a disposable tree for both Git and Perforce. Failed planning leaves the real project unchanged; applying changes retains the provider's concurrency and rollback checks. Compilation does not run, and existing compilation outputs in the real project are preserved. `-DryRun` describes the operation without regeneration or writes; it does not predict generator-dependent conflicts.
+
 ### Existing workspace already contains customization
 
 Use adoption. Adoption snapshots the current workspace, regenerates a pristine Unreal workspace, compares the two, and lets you classify selected differences.
@@ -124,7 +138,7 @@ A normal regeneration-enabled build can initialize provenance automatically when
 ue build -NoBuild -WorkspacePath ".\CPP_Tests.code-workspace" -NonInteractive
 ```
 
-If they differ, UETools restores the original workspace and requires adoption. It does not guess which differences are custom.
+If they differ, UETools restores the original workspace. Use `settings initialize` when replacing defaults with saved layers, or adoption when preserving existing customization. It does not guess which differences are custom.
 
 ### A ledger already exists
 
@@ -268,14 +282,14 @@ Options are validated per subcommand. An option intended for another command now
 
 ## Option matrix
 
-| Option | sync | capture | adopt | status | Meaning |
-|---|---:|---:|---:|---:|---|
-| `-RepoRoot <path>` | yes | yes | yes | yes | Select the Unreal repository explicitly. |
-| `-WorkspacePath <path>` | yes | yes | yes | yes | Select a `.code-workspace`; relative paths resolve from `RepoRoot`. |
-| `-DryRun` | yes | yes | yes | no | Validate/preview without writes. Adoption also skips regeneration. |
-| `-NonInteractive` | yes | yes | yes | no | Disable prompts; capture/adopt then require explicit paths. |
-| `-Scope Team|User|Project` | no | required | optional interactively, required noninteractively | no | Choose the overlay that will own captured/adopted operations. |
-| `-Path <json-pointer>` | no | optional interactively, required noninteractively | optional interactively, required noninteractively | no | Select a structural workspace path; repeat for multiple paths. |
+| Option | sync | capture | adopt | initialize | status | Meaning |
+|---|---:|---:|---:|---:|---:|---|
+| `-RepoRoot <path>` | yes | yes | yes | yes | yes | Select the Unreal repository explicitly. |
+| `-WorkspacePath <path>` | yes | yes | yes | yes | yes | Select a `.code-workspace`; relative paths resolve from `RepoRoot`. |
+| `-DryRun` | yes | yes | yes | yes | no | Validate/preview without writes. Adoption and initialization also skip regeneration. |
+| `-NonInteractive` | yes | yes | yes | yes | no | Disable prompts; capture/adopt then require explicit paths. |
+| `-Scope Team|User|Project` | no | required | optional interactively, required noninteractively | no | no | Choose the overlay that will own captured/adopted operations. |
+| `-Path <json-pointer>` | no | optional interactively, required noninteractively | optional interactively, required noninteractively | no | no | Select a structural workspace path; repeat for multiple paths. |
 
 ## JSON Pointer paths
 

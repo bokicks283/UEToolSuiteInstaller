@@ -190,7 +190,7 @@ try{
   $settingsOverview=& pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'payload\Scripts\ue-tools.ps1') -RepoRoot $f.Root help settings 2>&1 | Out-String
   Assert-True 'settings overview help lists every command and supported help form' ($LASTEXITCODE -eq 0 -and $settingsOverview -match 'Commands:' -and $settingsOverview -match 'sync' -and $settingsOverview -match 'capture' -and $settingsOverview -match 'adopt' -and $settingsOverview -match 'status' -and $settingsOverview -match 'ue help settings <command>') $settingsOverview
 
-  foreach($helpCommand in @('sync','capture','adopt','status')){
+  foreach($helpCommand in @('sync','capture','adopt','initialize','status')){
     $nestedHelp=& pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'payload\Scripts\ue-tools.ps1') -RepoRoot $f.Root help settings $helpCommand 2>&1 | Out-String;$nestedExit=$LASTEXITCODE
     $settingsHelp=& pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'payload\Scripts\ue-tools.ps1') -RepoRoot $f.Root settings help $helpCommand 2>&1 | Out-String;$settingsHelpExit=$LASTEXITCODE
     $commandHelp=& pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'payload\Scripts\ue-tools.ps1') -RepoRoot $f.Root settings $helpCommand help 2>&1 | Out-String;$commandExit=$LASTEXITCODE
@@ -214,6 +214,14 @@ try{
 
   $publicAdoptFixture=New-Fixture 'public-adopt' $engine;$publicAdopt=Invoke-SettingsCli $publicAdoptFixture.Root @('adopt','-WorkspacePath','.\Game.code-workspace','-Scope','User','-Path','/settings','-DryRun','-NonInteractive')
   Assert-True 'public settings adopt dry run binds all documented options' ($publicAdopt.ExitCode -eq 0 -and $publicAdopt.Output -match 'Adoption scope: User' -and $publicAdopt.Output -match 'Dry run did not regenerate') $publicAdopt.Output
+
+  $initializeEmpty=New-Fixture 'initialize-without-saved' $engine
+  Write-JsonFile (Join-Path $initializeEmpty.Root '.ue-tools/local/workspace-profile.json') ([ordered]@{profileId='empty-init-fixture'})
+  $initializeContext=Resolve-UEToolSuiteWorkspaceSettingsContext $initializeEmpty.Root $initializeEmpty.Workspace
+  $initializeLayers=Get-UEToolSuiteWorkspaceLayers $initializeContext
+  foreach($layer in $initializeLayers){if(Test-Path -LiteralPath $layer.Path){throw 'Expected isolated empty initialization layers'}}
+  $initializeResult=Invoke-SettingsCli $initializeEmpty.Root @('initialize','-DryRun','-NonInteractive')
+  Assert-True 'initialization refuses to discard defaults without saved operations' ($initializeResult.ExitCode -ne 0 -and $initializeResult.Output -match 'No saved workspace operations') $initializeResult.Output
 
   $malformedStateFixture=New-Fixture 'malformed-state' $engine;$malformedStateCtx=Resolve-UEToolSuiteWorkspaceSettingsContext $malformedStateFixture.Root $malformedStateFixture.Workspace;Write-JsonFile $malformedStateCtx.Paths.State ([ordered]@{schemaVersion=1;workspaceId=$malformedStateCtx.Paths.WorkspaceId;workspacePath=$malformedStateCtx.WorkspacePath});$malformedStateRejected=$false;try{Invoke-UEToolSuiteWorkspaceStatus -RepoRoot $malformedStateFixture.Root -WorkspacePath $malformedStateFixture.Workspace|Out-Null}catch{$malformedStateRejected=$_.Exception.Message -match "'pristine' must be a workspace object"}
   Assert-True 'malformed provenance ledger fails with actionable field guidance' $malformedStateRejected
